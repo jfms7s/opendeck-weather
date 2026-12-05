@@ -1,0 +1,12 @@
+# cargo-mutants settings (CI: opendeck-plugin-ci's reusable mutation.yml; README "Mutation testing").
+# A mutant gets 3x the unmutated test time before it counts as timed out.
+timeout_multiplier = 3.0
+# main.rs only wires the modules together (logging, Services, the scheduler task,
+# openaction::run); no test reaches it.
+exclude_globs = ["src/main.rs"]
+# query_too_long's mutants that let an overlong query through make
+# actions::tests::an_overlong_search_is_refused_without_a_request send it to the
+# real geocoding API (Services::default has no fetch seam). Tests must not reach
+# the network, so they are not run; the pure test
+# a_query_as_long_as_the_inspector_allows_is_accepted already pins the function.
+exclude_re = ["query_too_long"]
