@@ -258,6 +258,43 @@ The action-list icons (`assets/icons/`) are drawn by the same code as the keys: 
 SVG sources in `assets/icon-src/` come from `src/glyphs.rs`. After changing a glyph,
 run `cargo test -- --ignored write_icon_sources` and `scripts/render-icons.sh`.
 
+## Mutation testing
+
+[cargo-mutants](https://mutants.rs/) 27.1.0 checks that the tests fail when the code
+changes. The settings are in `.cargo/mutants.toml`.
+
+```bash
+cargo install --locked cargo-mutants@27.1.0
+mkdir -p ~/.cache/mutation-tmp
+TMPDIR=~/.cache/mutation-tmp CARGO_BUILD_JOBS=2 cargo mutants -j 2
+```
+
+- **Scope:** all of `src/` except `src/main.rs` (module wiring no test reaches) and,
+  for now, `query_too_long`: its mutants that let an overlong query through would make
+  `an_overlong_search_is_refused_without_a_request` send it to the real geocoding API, and
+  tests never reach the network. A pure test still pins that function. The exclusion goes
+  once `Services` has a search seam for that test.
+- **Baseline:** 81.3% on 2026-12-05 (859 mutants: 532 caught, 2 timed out, 123 missed,
+  202 unviable and left out; about 14 minutes locally with `-j 2`). Score = (caught +
+  timeout) / (caught + timeout + missed).
+- **Threshold:** 76 (baseline floor minus 5), the `threshold` input in
+  `.github/workflows/mutation.yml`: the full run fails below it. Raise it as the score
+  improves; don't lower it to get a red run through.
+- **Report:** `mutants.out/` (`missed.txt` lists the survivors, `outcomes.json` the counts,
+  `log/` one log per mutant).
+- **CI:** `.github/workflows/mutation.yml` calls `opendeck-plugin-ci`'s reusable
+  `mutation.yml`. Every Monday at 02:37 UTC (and on demand with
+  `gh workflow run mutation.yml`) it runs every mutant and checks the threshold. On pull
+  requests touching `src/`, `Cargo.toml`, `Cargo.lock` or `.cargo/mutants.toml` it
+  mutates only the changed lines and only reports; it never blocks a merge and is not a
+  required check. Both upload `mutants.out/` as the `mutation-report` artifact (14 days).
+- **Equivalent mutants:** when a surviving mutant can't change behaviour, add an
+  `exclude_re` entry matching its name (as `cargo mutants --list` prints it) to
+  `.cargo/mutants.toml`, with a comment giving the reason. `exclude_re` is also used,
+  temporarily and with a reason, for mutants whose tests would reach the network, until
+  the test gets a seam. Don't skip a mutant just because no test catches it; add the
+  test.
+
 ## Releasing
 
 1. Bump `version` in `Cargo.toml` and `Version` in `assets/manifest.json` together
