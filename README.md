@@ -269,10 +269,11 @@ mkdir -p ~/.cache/mutation-tmp
 TMPDIR=~/.cache/mutation-tmp CARGO_BUILD_JOBS=2 cargo mutants -j 2
 ```
 
-- **Scope:** all of `src/` except `src/main.rs` (module wiring no test reaches) and
-  `query_too_long`: its mutants that let an overlong query through would make
+- **Scope:** all of `src/` except `src/main.rs` (module wiring no test reaches) and,
+  for now, `query_too_long`: its mutants that let an overlong query through would make
   `an_overlong_search_is_refused_without_a_request` send it to the real geocoding API, and
-  tests never reach the network. A pure test already pins that function.
+  tests never reach the network. A pure test still pins that function. The exclusion goes
+  once `Services` has a search seam for that test.
 - **Baseline:** 81.3% on 2026-12-05 (859 mutants: 532 caught, 2 timed out, 123 missed,
   202 unviable and left out; about 14 minutes locally with `-j 2`). Score = (caught +
   timeout) / (caught + timeout + missed).
@@ -289,7 +290,10 @@ TMPDIR=~/.cache/mutation-tmp CARGO_BUILD_JOBS=2 cargo mutants -j 2
   required check. Both upload `mutants.out/` as the `mutation-report` artifact (14 days).
 - **Equivalent mutants:** when a surviving mutant can't change behaviour, add an
   `exclude_re` entry matching its name (as `cargo mutants --list` prints it) to
-  `.cargo/mutants.toml`, with a comment giving the reason. Don't skip a mutant just because no test catches it; add the test.
+  `.cargo/mutants.toml`, with a comment giving the reason. `exclude_re` is also used,
+  temporarily and with a reason, for mutants whose tests would reach the network, until
+  the test gets a seam. Don't skip a mutant just because no test catches it; add the
+  test.
 
 ## Releasing
 
