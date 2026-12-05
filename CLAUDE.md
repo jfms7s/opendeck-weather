@@ -13,6 +13,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked                  # no internet needed
 cargo build --release --locked && node build.mjs    # bundle in dist/
 node --test tests/*.test.mjs         # the property inspector's script and the draft notes (Node only)
+TMPDIR=~/.cache/mutation-tmp CARGO_BUILD_JOBS=2 cargo mutants -j 2   # mutation testing, ~14 min (README "Mutation testing")
 ```
 
 `scripts/check-binary.sh` is what CI and the release use to check a built binary
