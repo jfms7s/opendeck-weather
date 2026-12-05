@@ -4,9 +4,11 @@ timeout_multiplier = 3.0
 # main.rs only wires the modules together (logging, Services, the scheduler task,
 # openaction::run); no test reaches it.
 exclude_globs = ["src/main.rs"]
-# query_too_long's mutants that let an overlong query through make
-# actions::tests::an_overlong_search_is_refused_without_a_request send it to the
-# real geocoding API (Services::default has no fetch seam). Tests must not reach
-# the network, so they are not run; the pure test
-# a_query_as_long_as_the_inspector_allows_is_accepted already pins the function.
+# Temporary, not an equivalent mutant: this regex leaves out the whole
+# query_too_long function (5 mutants) for simplicity. 3 of them let an overlong
+# query through, and actions::tests::an_overlong_search_is_refused_without_a_request
+# then sends it to the real geocoding API (Services::default has no fetch seam).
+# Tests must not reach the network. The pure test
+# a_query_as_long_as_the_inspector_allows_is_accepted still pins the function.
+# Remove this line once Services has a search seam for that test.
 exclude_re = ["query_too_long"]
