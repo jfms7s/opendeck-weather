@@ -58,13 +58,16 @@ pub trait Behavior: Send + Sync + 'static {
 
     /// Fetches this action's data again now, past the cache's TTL but not
     /// its backoff after a failure (a held tap on the strip). By default
-    /// there is nothing to refresh.
+    /// the forecast, which most actions show.
     async fn refresh(
-        _services: &Services,
-        _location: &Location,
-        _settings: &Settings,
+        services: &Services,
+        location: &Location,
+        settings: &Settings,
     ) -> Result<(), FetchError> {
-        Ok(())
+        services
+            .refresh_forecast(location, settings.units)
+            .await
+            .map(drop)
     }
 
     /// Fetches (through the shared cache) and builds the card for one

@@ -46,17 +46,6 @@ impl Behavior for Weather {
         view.next_dial_page()
     }
 
-    async fn refresh(
-        services: &Services,
-        location: &Location,
-        settings: &Settings,
-    ) -> Result<(), FetchError> {
-        services
-            .refresh_forecast(location, settings.units)
-            .await
-            .map(drop)
-    }
-
     async fn card(
         services: &Services,
         location: &Location,

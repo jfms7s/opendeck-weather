@@ -37,17 +37,6 @@ impl Behavior for Forecast {
         view.toggle_sun()
     }
 
-    async fn refresh(
-        services: &Services,
-        location: &Location,
-        settings: &Settings,
-    ) -> Result<(), FetchError> {
-        services
-            .refresh_forecast(location, settings.units)
-            .await
-            .map(drop)
-    }
-
     async fn card(
         services: &Services,
         location: &Location,
