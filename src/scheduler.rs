@@ -70,12 +70,18 @@ pub async fn run(actions: Vec<Arc<dyn Scheduled>>, wake: Arc<Wake>) {
         if refresh {
             refresh_at = Some(now + REFRESH_EVERY);
         }
-        for action in &actions {
-            let reverted = action.expire();
-            let due = if refresh { action.ids() } else { reverted };
-            for id in due {
-                action.render_soon(id);
-            }
+        render_due(&actions, refresh);
+    }
+}
+
+/// Reverts every action's expired views, then renders either everything
+/// (a refresh) or just the views that reverted.
+fn render_due(actions: &[Arc<dyn Scheduled>], refresh: bool) {
+    for action in actions {
+        let reverted = action.expire();
+        let due = if refresh { action.ids() } else { reverted };
+        for id in due {
+            action.render_soon(id);
         }
     }
 }

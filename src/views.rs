@@ -109,6 +109,17 @@ fn wetness(h: &Hour) -> Wetness {
     }
 }
 
+/// Whether it is raining now: from the observation when there is one, else
+/// from the current hour's forecast (`None` when that is unknown).
+fn raining_now(current: &Hour, observed_code: Option<u8>) -> Option<bool> {
+    match (observed_code, wetness(current)) {
+        (Some(code), _) => Some(Condition::from_code(code).is_precipitation()),
+        (None, Wetness::Wet) => Some(true),
+        (None, Wetness::Dry) => Some(false),
+        (None, Wetness::Unknown) => None,
+    }
+}
+
 /// Scans the hours after the one containing `now`, up to the lookahead.
 /// Whether it is raining now comes from `observed_code` (the observation the
 /// card shows) when there is one, else from the current hour's forecast, so
@@ -117,13 +128,8 @@ fn next_rain(f: &Forecast, now: NaiveDateTime, observed_code: Option<u8>) -> Rai
     let Some((i, current)) = current_hour(f, now) else {
         return RainOutlook::Unknown;
     };
-    let raining = match observed_code {
-        Some(code) => Condition::from_code(code).is_precipitation(),
-        None => match wetness(current) {
-            Wetness::Wet => true,
-            Wetness::Dry => false,
-            Wetness::Unknown => return RainOutlook::Unknown,
-        },
+    let Some(raining) = raining_now(current, observed_code) else {
+        return RainOutlook::Unknown;
     };
     let (looking_for, found): (Wetness, fn(NaiveDateTime) -> RainOutlook) = if raining {
         (Wetness::Dry, RainOutlook::StopsAt)
@@ -166,6 +172,124 @@ fn today_index(f: &Forecast, now: NaiveDateTime) -> Option<usize> {
     f.daily.iter().position(|d| d.date >= now.date())
 }
 
+/// What "now" looks like at the location: the observation when there is a
+/// usable one, else the forecast for the current hour. `None` when there is
+/// neither.
+fn now_conditions(observed: Option<&Current>, hour_now: Option<&Hour>) -> Option<(u8, bool, f64)> {
+    match (observed, hour_now) {
+        (Some(c), _) => Some((c.code, c.is_day, c.temperature)),
+        (None, Some(h)) => Some((h.code, h.is_day, h.temperature)),
+        (None, None) => None,
+    }
+}
+
+/// The inputs every Weather screen draws from.
+struct WeatherNow<'a> {
+    f: &'a Forecast,
+    /// The observation the screens use: none when it is missing, or stale
+    /// while the forecast has the current hour.
+    observed: Option<&'a Current>,
+    hour_now: Option<(usize, &'a Hour)>,
+    units: Units,
+    now: NaiveDateTime,
+    stale: bool,
+}
+
+impl WeatherNow<'_> {
+    fn hour(&self) -> Option<&Hour> {
+        self.hour_now.map(|(_, h)| h)
+    }
+
+    fn details(&self, warning: Option<&ipma::Active>) -> Option<Card> {
+        let card = weather_details(self.f, self.observed, self.hour(), self.units, self.now)?;
+        // An official warning outranks "feels like" while it lasts.
+        let card = match warning {
+            Some(w) => Card {
+                label: warning_line(self.f, w, self.now),
+                ..card
+            },
+            None => card,
+        };
+        Some(card.marked_stale(self.stale))
+    }
+
+    fn more_details(&self) -> Option<Card> {
+        // Every value missing: skipped, like the first page without data.
+        weather_more_details(self.f, self.observed, self.hour(), self.units, self.now)
+            .map(|card| card.marked_stale(self.stale))
+    }
+
+    fn hour_ahead(&self, ahead: u8) -> Option<Card> {
+        let (i, _) = self.hour_now?;
+        let hour = self.f.hourly.get(i + usize::from(ahead))?;
+        Some(
+            Card::new(
+                weather_glyph(hour.code, hour.is_day),
+                temp(hour.temperature),
+                hour.time.format("%H:%M").to_string(),
+                chance_or_condition(hour.precipitation_probability, hour.code),
+            )
+            .marked_stale(self.stale),
+        )
+    }
+
+    fn day_ahead(&self, ahead: u8) -> Option<Card> {
+        // Only a day the forecast still covers: `forecast` would wrap a
+        // short one (an outage across midnight) back to today.
+        let today = today_index(self.f, self.now)?;
+        if self.f.daily.len() - today <= usize::from(ahead) {
+            return None;
+        }
+        let days = ForecastView {
+            days: i32::from(ahead),
+            sun: false,
+        };
+        forecast(self.f, 0, days, self.now, self.stale)
+    }
+
+    /// The current conditions on the left, the next 12 hours from the
+    /// current one on the right; nothing for "now" falls back to the
+    /// resting screen (and its layout).
+    fn timeline(&self) -> Option<Card> {
+        let (i, h) = self.hour_now?;
+        let (code, is_day, temperature) = now_conditions(self.observed, Some(h))?;
+        let end = (i + chart::HOURS).min(self.f.hourly.len());
+        Some(
+            Card::new(
+                weather_glyph(code, is_day),
+                temp(temperature),
+                "Next 12h",
+                "",
+            )
+            .with_timeline(chart::timeline(&self.f.hourly[i..end], self.units))
+            .marked_stale(self.stale),
+        )
+    }
+
+    fn resting(&self, location_name: &str) -> Card {
+        let Some((code, is_day, temperature)) = now_conditions(self.observed, self.hour()) else {
+            return no_data(location_name);
+        };
+        // The rain line takes the dial's location line whenever there is
+        // something to say; a key gives up the condition only for rain
+        // starting or stopping, so a dry day still shows the sky there.
+        let outlook = next_rain(self.f, self.now, self.observed.map(|c| c.code));
+        let card = Card::new(
+            weather_glyph(code, is_day),
+            temp(temperature),
+            condition(code),
+            rain_line(outlook).unwrap_or_else(|| location_name.to_string()),
+        );
+        let card = if matches!(outlook, RainOutlook::StartsAt(_) | RainOutlook::StopsAt(_)) {
+            let line = card.detail.clone();
+            card.with_key_label(line)
+        } else {
+            card
+        };
+        card.marked_stale(self.stale)
+    }
+}
+
 pub fn weather(
     f: &Forecast,
     location_name: &str,
@@ -176,102 +300,25 @@ pub fn weather(
     warning: Option<&ipma::Active>,
 ) -> Card {
     let hour_now = current_hour(f, now);
-    // A stale observation is hours old by now, so the forecast for the
-    // current hour is the better estimate of "now" (every screen agrees).
-    let observed = f.current.as_ref().filter(|_| !stale || hour_now.is_none());
-
-    match view {
-        WeatherView::Details => {
-            if let Some(card) = weather_details(f, observed, hour_now.map(|(_, h)| h), units, now) {
-                // An official warning outranks "feels like" while it lasts.
-                let card = match warning {
-                    Some(w) => Card {
-                        label: warning_line(f, w, now),
-                        ..card
-                    },
-                    None => card,
-                };
-                return card.marked_stale(stale);
-            }
-        }
-        WeatherView::MoreDetails => {
-            // Every value missing: skipped, like the first page without data.
-            if let Some(card) =
-                weather_more_details(f, observed, hour_now.map(|(_, h)| h), units, now)
-            {
-                return card.marked_stale(stale);
-            }
-        }
-        WeatherView::Hour(ahead) => {
-            if let Some(hour) = hour_now.and_then(|(i, _)| f.hourly.get(i + usize::from(ahead))) {
-                return Card::new(
-                    weather_glyph(hour.code, hour.is_day),
-                    temp(hour.temperature),
-                    hour.time.format("%H:%M").to_string(),
-                    chance_or_condition(hour.precipitation_probability, hour.code),
-                )
-                .marked_stale(stale);
-            }
-        }
-        WeatherView::Day(ahead) => {
-            // Only a day the forecast still covers: `forecast` would wrap a
-            // short one (an outage across midnight) back to today.
-            let covered =
-                today_index(f, now).is_some_and(|t| f.daily.len() - t > usize::from(ahead));
-            let days = ForecastView {
-                days: i32::from(ahead),
-                sun: false,
-            };
-            if covered && let Some(card) = forecast(f, 0, days, now, stale) {
-                return card;
-            }
-        }
-        WeatherView::Timeline => {
-            // The current conditions on the left, the next 12 hours from
-            // the current one on the right; nothing for "now" falls back
-            // to the resting screen (and its layout).
-            if let Some((i, h)) = hour_now {
-                let (code, is_day, temperature) = match observed {
-                    Some(c) => (c.code, c.is_day, c.temperature),
-                    None => (h.code, h.is_day, h.temperature),
-                };
-                let end = (i + chart::HOURS).min(f.hourly.len());
-                return Card::new(
-                    weather_glyph(code, is_day),
-                    temp(temperature),
-                    "Next 12h",
-                    "",
-                )
-                .with_timeline(chart::timeline(&f.hourly[i..end], units))
-                .marked_stale(stale);
-            }
-        }
-        WeatherView::Now => {}
-    }
-
-    // Resting screen.
-    let (code, is_day, temperature) = match (observed, hour_now) {
-        (Some(c), _) => (c.code, c.is_day, c.temperature),
-        (None, Some((_, h))) => (h.code, h.is_day, h.temperature),
-        (None, None) => return no_data(location_name),
+    let screen = WeatherNow {
+        f,
+        // A stale observation is hours old by now, so the forecast for the
+        // current hour is the better estimate of "now" (every screen agrees).
+        observed: f.current.as_ref().filter(|_| !stale || hour_now.is_none()),
+        hour_now,
+        units,
+        now,
+        stale,
     };
-    // The rain line takes the dial's location line whenever there is
-    // something to say; a key gives up the condition only for rain starting
-    // or stopping, so a dry day still shows the sky there.
-    let outlook = next_rain(f, now, observed.map(|c| c.code));
-    let card = Card::new(
-        weather_glyph(code, is_day),
-        temp(temperature),
-        condition(code),
-        rain_line(outlook).unwrap_or_else(|| location_name.to_string()),
-    );
-    let card = if matches!(outlook, RainOutlook::StartsAt(_) | RainOutlook::StopsAt(_)) {
-        let line = card.detail.clone();
-        card.with_key_label(line)
-    } else {
-        card
+    let card = match view {
+        WeatherView::Details => screen.details(warning),
+        WeatherView::MoreDetails => screen.more_details(),
+        WeatherView::Hour(ahead) => screen.hour_ahead(ahead),
+        WeatherView::Day(ahead) => screen.day_ahead(ahead),
+        WeatherView::Timeline => screen.timeline(),
+        WeatherView::Now => None,
     };
-    card.marked_stale(stale)
+    card.unwrap_or_else(|| screen.resting(location_name))
 }
 
 /// `Rain until 18:00`, or `Wind until Thu 06:00` when the warning ends on
@@ -298,11 +345,7 @@ fn weather_details(
     units: Units,
     now: NaiveDateTime,
 ) -> Option<Card> {
-    let (code, is_day, temperature) = match (observed, hour_now) {
-        (Some(c), _) => (c.code, c.is_day, c.temperature),
-        (None, Some(h)) => (h.code, h.is_day, h.temperature),
-        (None, None) => return None,
-    };
+    let (code, is_day, temperature) = now_conditions(observed, hour_now)?;
     // Today's range only when the forecast really has today; otherwise the
     // current temperature rather than another day's range.
     let value = f
@@ -411,12 +454,9 @@ fn weather_more_details(
     {
         return None;
     }
-    let glyph = match (observed, hour_now) {
-        (Some(c), _) => weather_glyph(c.code, c.is_day),
-        (None, Some(h)) => weather_glyph(h.code, h.is_day),
-        // As on the first page: nothing for "now" means "No data".
-        (None, None) => return None,
-    };
+    // As on the first page: nothing for "now" means "No data".
+    let (code, is_day, _) = now_conditions(observed, hour_now)?;
+    let glyph = weather_glyph(code, is_day);
     let dashes = |x: Option<f64>| x.map_or("--".to_string(), |x| whole(x).to_string());
     let wind = match observed {
         Some(c) => format!(
@@ -494,26 +534,39 @@ pub fn forecast(
     Some(card.marked_stale(stale))
 }
 
+/// A scale's categories: the upper bound (inclusive) of each, its name and
+/// color, from the scale's own official breakpoints. Anything above the
+/// last bound is the scale's top category.
+type Breakpoints = [(f64, &'static str, &'static str)];
+
+const US_AQI: &Breakpoints = &[
+    (50.0, "Good", palette::AQI_GOOD),
+    (100.0, "Moderate", palette::AQI_MODERATE),
+    (150.0, "Unhealthy (SG)", palette::AQI_POOR),
+    (200.0, "Unhealthy", palette::AQI_VERY_POOR),
+    (300.0, "Very unhealthy", palette::AQI_HAZARDOUS),
+];
+const US_AQI_TOP: (&str, &str) = ("Hazardous", palette::AQI_HAZARDOUS);
+
+const EUROPEAN_AQI: &Breakpoints = &[
+    (20.0, "Good", palette::AQI_GOOD),
+    (40.0, "Fair", palette::AQI_FAIR),
+    (60.0, "Moderate", palette::AQI_MODERATE),
+    (80.0, "Poor", palette::AQI_POOR),
+    (100.0, "Very poor", palette::AQI_VERY_POOR),
+];
+const EUROPEAN_AQI_TOP: (&str, &str) = ("Extremely poor", palette::AQI_HAZARDOUS);
+
 /// Category name and color, using each scale's own official breakpoints.
 fn aqi_category(scale: AqiScale, aqi: f64) -> (&'static str, &'static str) {
-    match scale {
-        AqiScale::Us => match aqi {
-            a if a <= 50.0 => ("Good", palette::AQI_GOOD),
-            a if a <= 100.0 => ("Moderate", palette::AQI_MODERATE),
-            a if a <= 150.0 => ("Unhealthy (SG)", palette::AQI_POOR),
-            a if a <= 200.0 => ("Unhealthy", palette::AQI_VERY_POOR),
-            a if a <= 300.0 => ("Very unhealthy", palette::AQI_HAZARDOUS),
-            _ => ("Hazardous", palette::AQI_HAZARDOUS),
-        },
-        AqiScale::European => match aqi {
-            a if a <= 20.0 => ("Good", palette::AQI_GOOD),
-            a if a <= 40.0 => ("Fair", palette::AQI_FAIR),
-            a if a <= 60.0 => ("Moderate", palette::AQI_MODERATE),
-            a if a <= 80.0 => ("Poor", palette::AQI_POOR),
-            a if a <= 100.0 => ("Very poor", palette::AQI_VERY_POOR),
-            _ => ("Extremely poor", palette::AQI_HAZARDOUS),
-        },
-    }
+    let (breakpoints, top) = match scale {
+        AqiScale::Us => (US_AQI, US_AQI_TOP),
+        AqiScale::European => (EUROPEAN_AQI, EUROPEAN_AQI_TOP),
+    };
+    breakpoints
+        .iter()
+        .find(|(bound, _, _)| aqi <= *bound)
+        .map_or(top, |&(_, name, color)| (name, color))
 }
 
 fn concentration(v: Option<f64>) -> String {
@@ -1310,6 +1363,29 @@ pub(crate) mod tests {
         assert_eq!(aqi_category(AqiScale::Us, 51.0).0, "Moderate");
         assert_eq!(aqi_category(AqiScale::Us, 151.0).0, "Unhealthy");
         assert_eq!(aqi_category(AqiScale::Us, 301.0).0, "Hazardous");
+    }
+
+    #[test]
+    fn every_aqi_category_has_its_color() {
+        use palette::*;
+        for (scale, at, category) in [
+            (AqiScale::Us, 50.0, ("Good", AQI_GOOD)),
+            (AqiScale::Us, 100.0, ("Moderate", AQI_MODERATE)),
+            (AqiScale::Us, 150.0, ("Unhealthy (SG)", AQI_POOR)),
+            (AqiScale::Us, 200.0, ("Unhealthy", AQI_VERY_POOR)),
+            (AqiScale::Us, 300.0, ("Very unhealthy", AQI_HAZARDOUS)),
+            (AqiScale::Us, 301.0, ("Hazardous", AQI_HAZARDOUS)),
+            (AqiScale::European, 20.0, ("Good", AQI_GOOD)),
+            (AqiScale::European, 40.0, ("Fair", AQI_FAIR)),
+            (AqiScale::European, 60.0, ("Moderate", AQI_MODERATE)),
+            (AqiScale::European, 80.0, ("Poor", AQI_POOR)),
+            (AqiScale::European, 100.0, ("Very poor", AQI_VERY_POOR)),
+            (AqiScale::European, 101.0, ("Extremely poor", AQI_HAZARDOUS)),
+        ] {
+            assert_eq!(aqi_category(scale, at), category, "{scale:?} {at}");
+        }
+        // A NaN index matches no bound: the top category, as before.
+        assert_eq!(aqi_category(AqiScale::Us, f64::NAN).0, "Hazardous");
     }
 
     #[test]
