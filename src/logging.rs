@@ -19,9 +19,10 @@ fn redact(target: &str, message: &str) -> Option<String> {
     Some(format!("{UNKNOWN_EVENT} (payload omitted, {bytes} bytes)"))
 }
 
-struct Redacting(Box<SimpleLogger>);
+/// Wraps the real logger `L`, redacting on the way in.
+struct Redacting<L>(L);
 
-impl Log for Redacting {
+impl<L: Log> Log for Redacting<L> {
     fn enabled(&self, metadata: &Metadata) -> bool {
         self.0.enabled(metadata)
     }
@@ -64,7 +65,95 @@ pub fn init() {
 
 #[cfg(test)]
 mod tests {
-    use super::redact;
+    use super::{Redacting, redact};
+    use log::{Level, Log, Metadata, Record};
+    use std::sync::Mutex;
+
+    /// A logger that keeps what reaches it: (level, target, message).
+    #[derive(Default)]
+    struct Recording {
+        lines: Mutex<Vec<(Level, String, String)>>,
+        flushes: Mutex<u32>,
+    }
+
+    impl Log for Recording {
+        fn enabled(&self, metadata: &Metadata) -> bool {
+            metadata.level() <= Level::Info
+        }
+        fn log(&self, record: &Record) {
+            self.lines.lock().unwrap().push((
+                record.level(),
+                record.target().to_string(),
+                record.args().to_string(),
+            ));
+        }
+        fn flush(&self) {
+            *self.flushes.lock().unwrap() += 1;
+        }
+    }
+
+    fn send(logger: &Redacting<Recording>, level: Level, target: &str, message: &str) {
+        logger.log(
+            &Record::builder()
+                .args(format_args!("{message}"))
+                .level(level)
+                .target(target)
+                .build(),
+        );
+    }
+
+    #[test]
+    fn the_logger_passes_on_the_redacted_line_with_its_level_and_target() {
+        let logger = Redacting(Recording::default());
+        send(
+            &logger,
+            Level::Warn,
+            "openaction::inbound",
+            r#"Unknown event received: {"payload":{"latitude":38.72509}}"#,
+        );
+        send(
+            &logger,
+            Level::Info,
+            "opendeck_weather::cache",
+            "kept as is",
+        );
+        send(
+            &logger,
+            Level::Error,
+            "openaction::inbound",
+            "Failed to handle event: closed",
+        );
+        assert_eq!(
+            *logger.0.lines.lock().unwrap(),
+            [
+                (
+                    Level::Warn,
+                    "openaction::inbound".to_string(),
+                    "Unknown event received (payload omitted, 33 bytes)".to_string()
+                ),
+                (
+                    Level::Info,
+                    "opendeck_weather::cache".to_string(),
+                    "kept as is".to_string()
+                ),
+                (
+                    Level::Error,
+                    "openaction::inbound".to_string(),
+                    "Failed to handle event: closed".to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_logger_asks_and_flushes_the_inner_one() {
+        let logger = Redacting(Recording::default());
+        let at = |level| Metadata::builder().level(level).build();
+        assert!(logger.enabled(&at(Level::Info)));
+        assert!(!logger.enabled(&at(Level::Debug)));
+        logger.flush();
+        assert_eq!(*logger.0.flushes.lock().unwrap(), 1);
+    }
 
     #[test]
     fn an_unknown_event_loses_its_payload() {
