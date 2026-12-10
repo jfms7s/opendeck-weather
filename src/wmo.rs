@@ -101,6 +101,26 @@ mod tests {
     }
 
     #[test]
+    fn every_condition_has_its_label() {
+        for (code, label) in [
+            (0, "Clear"),
+            (1, "Mostly clear"),
+            (2, "Partly cloudy"),
+            (3, "Overcast"),
+            (45, "Fog"),
+            (51, "Drizzle"),
+            (56, "Freezing rain"),
+            (61, "Rain"),
+            (71, "Snow"),
+            (80, "Showers"),
+            (95, "Thunderstorm"),
+            (4, "Unknown"),
+        ] {
+            assert_eq!(Condition::from_code(code).label(), label, "code {code}");
+        }
+    }
+
+    #[test]
     fn undocumented_codes_are_unknown() {
         assert_eq!(Condition::from_code(4), Condition::Unknown);
         assert_eq!(Condition::from_code(100), Condition::Unknown);

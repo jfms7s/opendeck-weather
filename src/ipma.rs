@@ -104,8 +104,13 @@ pub async fn fetch(http: &OpenMeteo) -> Result<Vec<Warning>, FetchError> {
         .and_then(|body| parse_warnings(&body))
 }
 
+/// A string field of a feed entry; `None` when missing or not a string.
+fn text<'a>(entry: &'a Value, field: &str) -> Option<&'a str> {
+    entry.get(field)?.as_str()
+}
+
 fn time(entry: &Value, field: &str) -> Option<DateTime<Utc>> {
-    let s = entry.get(field)?.as_str()?;
+    let s = text(entry, field)?;
     NaiveDateTime::parse_from_str(s, TIME_FORMAT)
         .ok()
         .map(|t| t.and_utc())
@@ -120,7 +125,7 @@ pub fn parse_warnings(body: &str) -> Result<Vec<Warning>, FetchError> {
         serde_json::from_str(body).map_err(|e| FetchError::Parse(format!("IPMA warnings: {e}")))?;
     let not_green = entries
         .iter()
-        .filter(|e| e.get("awarenessLevelID").and_then(Value::as_str) != Some("green"));
+        .filter(|e| text(e, "awarenessLevelID") != Some("green"));
     let mut skipped = 0;
     let mut warnings = Vec::new();
     for entry in not_green {
@@ -138,9 +143,9 @@ pub fn parse_warnings(body: &str) -> Result<Vec<Warning>, FetchError> {
 
 fn warning(entry: &Value) -> Option<Warning> {
     Some(Warning {
-        level: Level::parse(entry.get("awarenessLevelID")?.as_str()?)?,
-        kind: Kind::parse(entry.get("awarenessTypeName")?.as_str()?)?,
-        area: entry.get("idAreaAviso")?.as_str()?.to_string(),
+        level: Level::parse(text(entry, "awarenessLevelID")?)?,
+        kind: Kind::parse(text(entry, "awarenessTypeName")?)?,
+        area: text(entry, "idAreaAviso")?.to_string(),
         start: time(entry, "startTime")?,
         end: time(entry, "endTime")?,
     })
