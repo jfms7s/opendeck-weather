@@ -454,12 +454,26 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn expired_values_are_refetched() {
+    /// A cache that fetched 1 for `"k"` (one call), now just past its TTL.
+    async fn expired() -> (TestCache, AtomicU32) {
         let cache = TestCache::new(POLICY);
         let calls = AtomicU32::new(0);
         get(&cache, &calls, Ok(1)).await.unwrap();
         tokio::time::advance(Duration::from_secs(601)).await;
+        (cache, calls)
+    }
+
+    /// `expired`, then a refetch that failed and fell back to the stale 1
+    /// (two calls); the cache is now backing off.
+    async fn failed_after_expiry() -> (TestCache, AtomicU32) {
+        let (cache, calls) = expired().await;
+        assert_eq!(get(&cache, &calls, Err("down".into())).await, Ok(1));
+        (cache, calls)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_values_are_refetched() {
+        let (cache, calls) = expired().await;
         assert_eq!(get(&cache, &calls, Ok(2)).await, Ok(2));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
@@ -495,11 +509,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn refresh_keeps_the_backoff_after_a_failure() {
-        let cache = TestCache::new(POLICY);
-        let calls = AtomicU32::new(0);
-        get(&cache, &calls, Ok(1)).await.unwrap();
-        tokio::time::advance(Duration::from_secs(601)).await;
-        assert_eq!(get(&cache, &calls, Err("down".into())).await, Ok(1));
+        let (cache, calls) = failed_after_expiry().await;
         tokio::time::advance(Duration::from_secs(30)).await;
         let stale = cache.refresh(&"k", || async { Ok(9) }).await.unwrap();
         assert_eq!((*stale.value, stale.stale), (1, true));
@@ -546,10 +556,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_failed_refresh_falls_back_to_the_stale_value() {
-        let cache = TestCache::new(POLICY);
-        let calls = AtomicU32::new(0);
-        get(&cache, &calls, Ok(1)).await.unwrap();
-        tokio::time::advance(Duration::from_secs(601)).await;
+        let (cache, calls) = expired().await;
         assert_eq!(get(&cache, &calls, Err("down".into())).await, Ok(1));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
@@ -557,11 +564,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn while_backing_off_the_stale_value_is_served_without_refetching() {
         // Every render during an outage after the first failure goes here.
-        let cache = TestCache::new(POLICY);
-        let calls = AtomicU32::new(0);
-        get(&cache, &calls, Ok(1)).await.unwrap();
-        tokio::time::advance(Duration::from_secs(601)).await;
-        assert_eq!(get(&cache, &calls, Err("down".into())).await, Ok(1));
+        let (cache, calls) = failed_after_expiry().await;
         tokio::time::advance(Duration::from_secs(30)).await;
         assert_eq!(get(&cache, &calls, Ok(2)).await, Ok(1));
         assert_eq!(
@@ -645,10 +648,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_caller_with_a_usable_value_does_not_wait_for_an_in_flight_fetch() {
-        let cache = TestCache::new(POLICY);
-        let calls = AtomicU32::new(0);
-        get(&cache, &calls, Ok(1)).await.unwrap();
-        tokio::time::advance(Duration::from_secs(601)).await;
+        let (cache, calls) = expired().await;
         let (got, waited) = press_during_a_hanging_refresh(&cache, &calls).await;
         assert_eq!(waited, Duration::ZERO, "the press waited for the fetch");
         assert_eq!(
@@ -661,11 +661,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn after_a_failed_attempt_a_caller_that_does_not_wait_gets_a_stale_value() {
-        let cache = TestCache::new(POLICY);
-        let calls = AtomicU32::new(0);
-        get(&cache, &calls, Ok(1)).await.unwrap();
-        tokio::time::advance(Duration::from_secs(601)).await;
-        assert_eq!(get(&cache, &calls, Err("down".into())).await, Ok(1));
+        let (cache, calls) = failed_after_expiry().await;
         tokio::time::advance(Duration::from_secs(61)).await; // past retry_after
         let (got, waited) = press_during_a_hanging_refresh(&cache, &calls).await;
         assert_eq!(waited, Duration::ZERO, "the press waited for the fetch");

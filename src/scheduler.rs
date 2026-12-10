@@ -148,16 +148,21 @@ mod tests {
         settle().await;
     }
 
-    fn start(fake: &Arc<Fake>, wake: &Arc<Wake>) {
+    /// Starts the loop with one fake action, then tracks `ids` in it.
+    fn running(ids: &[&str]) -> (Arc<Wake>, Arc<Fake>) {
+        let wake = Arc::new(Wake::default());
+        let fake = Fake::new(&wake);
         let actions: Vec<Arc<dyn Scheduled>> = vec![fake.clone()];
         tokio::spawn(run(actions, wake.clone()));
+        for id in ids {
+            fake.tracker.track(id, Settings::default());
+        }
+        (wake, fake)
     }
 
     #[tokio::test(start_paused = true)]
     async fn with_nothing_visible_it_parks_instead_of_ticking() {
-        let wake = Arc::new(Wake::default());
-        let fake = Fake::new(&wake);
-        start(&fake, &wake);
+        let (_, fake) = running(&[]);
         advance(600).await;
         assert!(fake.take_rendered().is_empty());
         assert!(
@@ -168,11 +173,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn every_instance_refreshes_once_a_minute_and_not_in_between() {
-        let wake = Arc::new(Wake::default());
-        let fake = Fake::new(&wake);
-        start(&fake, &wake);
-        fake.tracker.track("a", Settings::default());
-        fake.tracker.track("b", Settings::default());
+        let (_, fake) = running(&["a", "b"]);
         settle().await;
         advance(59).await;
         assert!(fake.take_rendered().is_empty());
@@ -188,11 +189,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_touched_view_reverts_after_the_timeout_without_waiting_for_a_refresh() {
-        let wake = Arc::new(Wake::default());
-        let fake = Fake::new(&wake);
-        start(&fake, &wake);
-        fake.tracker.track("a", Settings::default());
-        fake.tracker.track("b", Settings::default());
+        let (_, fake) = running(&["a", "b"]);
         advance(20).await;
         fake.tracker.interact("a", |_| 3); // pokes the scheduler
         settle().await;
@@ -205,10 +202,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn refresh_all_redraws_everything_at_once() {
-        let wake = Arc::new(Wake::default());
-        let fake = Fake::new(&wake);
-        start(&fake, &wake);
-        fake.tracker.track("a", Settings::default());
+        let (wake, fake) = running(&["a"]);
         advance(5).await;
         wake.refresh_all();
         settle().await;
@@ -217,10 +211,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn after_parking_the_refresh_clock_starts_afresh() {
-        let wake = Arc::new(Wake::default());
-        let fake = Fake::new(&wake);
-        start(&fake, &wake);
-        fake.tracker.track("a", Settings::default());
+        let (_, fake) = running(&["a"]);
         settle().await;
         advance(10).await;
         fake.tracker.untrack("a");

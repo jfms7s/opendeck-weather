@@ -599,16 +599,16 @@ mod tests {
         );
     }
 
+    /// The comma-separated `current` parameter of a request URL, split.
+    fn current_fields(url: &Url) -> Vec<String> {
+        let (_, current) = url.query_pairs().find(|(k, _)| k == "current").unwrap();
+        current.split(',').map(str::to_string).collect()
+    }
+
     #[test]
     fn air_quality_url_requests_the_six_pollen_series() {
         let url = air_quality_url(&lisbon());
-        let current = url
-            .query_pairs()
-            .find(|(k, _)| k == "current")
-            .unwrap()
-            .1
-            .into_owned();
-        let fields: Vec<&str> = current.split(',').collect();
+        let fields = current_fields(&url);
         for field in [
             "us_aqi",
             "european_aqi",
@@ -623,7 +623,7 @@ mod tests {
             "olive_pollen",
             "ragweed_pollen",
         ] {
-            assert!(fields.contains(&field), "{field} in {current}");
+            assert!(fields.iter().any(|f| f == field), "{field} in {fields:?}");
         }
     }
 
@@ -670,13 +670,7 @@ mod tests {
     fn forecast_url_requests_the_second_details_pages_values() {
         for units in [Units::Metric, Units::Imperial] {
             let url = forecast_url(&lisbon(), units);
-            let current = url
-                .query_pairs()
-                .find(|(k, _)| k == "current")
-                .unwrap()
-                .1
-                .into_owned();
-            let fields: Vec<&str> = current.split(',').collect();
+            let fields = current_fields(&url);
             for field in [
                 "wind_speed_10m",
                 "wind_direction_10m",
@@ -684,7 +678,7 @@ mod tests {
                 "pressure_msl",
                 "uv_index",
             ] {
-                assert!(fields.contains(&field), "{field} in {current}");
+                assert!(fields.iter().any(|f| f == field), "{field} in {fields:?}");
             }
             // Pressure always comes in hPa; inHg is converted for display.
             assert!(!url.as_str().contains("pressure_unit"), "{url}");
