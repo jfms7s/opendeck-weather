@@ -85,3 +85,7 @@ ticked checklist goes; the owner runs it on Linux and publishes with
 items run on a real Mac only until one published release has passed them, then only when
 the release touches TLS dependencies, the manifest, `build.mjs`/the bundle layout or
 filesystem paths (README "Releasing", step 4). Agents stop at a verified draft.
+
+## PR quality gate
+
+The PR quality gate fails if duplication, dead code, complexity, cognitive complexity, CRAP or coverage get worse than `.quality-baseline.json`. It also fails if one improved and the baseline wasn't lowered. The fix is to copy the JSON between the `----- BEGIN .quality-baseline.json -----` and `----- END .quality-baseline.json -----` markers in the CI log into `.quality-baseline.json` in the same PR.
