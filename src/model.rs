@@ -319,6 +319,20 @@ mod tests {
     }
 
     #[test]
+    fn every_pollen_series_has_its_display_name() {
+        for (kind, name) in [
+            (PollenKind::Alder, "Alder"),
+            (PollenKind::Birch, "Birch"),
+            (PollenKind::Grass, "Grass"),
+            (PollenKind::Mugwort, "Mugwort"),
+            (PollenKind::Olive, "Olive"),
+            (PollenKind::Ragweed, "Ragweed"),
+        ] {
+            assert_eq!(kind.name(), name, "{kind:?}");
+        }
+    }
+
+    #[test]
     fn an_unreadable_setting_is_logged_without_its_value() {
         let json = serde_json::json!({"location": {"name": "Lisbon",
             "latitude": "38.72509", "longitude": -9.13}});
