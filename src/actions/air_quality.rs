@@ -74,4 +74,62 @@ mod tests {
         assert_eq!(AirQuality::dial_rotate(p, -2), AirQualityPage::Pollen);
         assert_eq!(AirQuality::dial_press(p), AirQualityPage::Index);
     }
+
+    use crate::model::AqiScale;
+
+    fn lisbon() -> Location {
+        Location {
+            name: "Lisbon".into(),
+            latitude: 38.72509,
+            longitude: -9.1498,
+            label: None,
+        }
+    }
+
+    async fn card_from(
+        cached: Result<crate::model::AirQuality, FetchError>,
+        scale: AqiScale,
+        page: AirQualityPage,
+    ) -> Result<Card, FetchError> {
+        let services = Services::default();
+        services.seed_air_quality(&lisbon(), cached).await;
+        let settings = Settings {
+            aqi_scale: scale,
+            ..Settings::default()
+        };
+        AirQuality::card(&services, &lisbon(), &settings, page, Utc::now(), None).await
+    }
+
+    #[tokio::test]
+    async fn the_card_shows_the_index_on_the_configured_scale_and_each_page() {
+        let aq = || Ok(crate::views::tests::aq());
+        let us = card_from(aq(), AqiScale::Us, AirQualityPage::Index)
+            .await
+            .unwrap();
+        assert_eq!((us.value.as_str(), us.detail.as_str()), ("43", "US AQI"));
+        assert!(!us.stale);
+        let eu = card_from(aq(), AqiScale::European, AirQualityPage::Index)
+            .await
+            .unwrap();
+        assert_eq!(
+            (eu.value.as_str(), eu.detail.as_str()),
+            ("24", "European AQI")
+        );
+        let pm25 = card_from(aq(), AqiScale::Us, AirQualityPage::Pm25)
+            .await
+            .unwrap();
+        assert_eq!(pm25.label, "PM2.5");
+    }
+
+    #[tokio::test]
+    async fn a_failed_fetch_is_the_cards_error() {
+        let err = card_from(
+            Err(FetchError::Http("could not connect".into())),
+            AqiScale::Us,
+            AirQualityPage::Index,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), "request failed: could not connect");
+    }
 }
