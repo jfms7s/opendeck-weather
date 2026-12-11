@@ -75,6 +75,19 @@ impl Default for OpenMeteo {
 }
 
 impl OpenMeteo {
+    /// The shipped client sent through a proxy nothing listens on: every
+    /// request fails to connect and none leaves the machine (tests
+    /// elsewhere).
+    #[cfg(test)]
+    pub(crate) fn unreachable() -> Self {
+        let client = client_builder()
+            .https_only(true)
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:1").expect("static proxy URL"))
+            .build()
+            .expect("reqwest client with static config");
+        Self { client }
+    }
+
     pub(crate) async fn get(&self, url: Url) -> Result<String, FetchError> {
         let mut response = self.client.get(url).send().await.map_err(http_error)?;
         let status = response.status();
@@ -778,6 +791,96 @@ mod tests {
         for secret in ["127.0.0.1", "38.72509", "-9.1498", ":1"] {
             assert!(!err.contains(secret), "{secret} leaked into {err:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_successful_response_is_its_body() {
+        let (url, _) = canned_server(|_| {
+            b"HTTP/1.1 200 OK\r\ncontent-length: 13\r\nconnection: close\r\n\r\n{\"ok\": true}\n"
+                .to_vec()
+        })
+        .await;
+        assert_eq!(plain_client().get(url).await.unwrap(), "{\"ok\": true}\n");
+    }
+
+    #[tokio::test]
+    async fn a_declared_length_over_the_cap_is_refused_before_reading() {
+        let (url, _) = canned_server(|_| {
+            b"HTTP/1.1 200 OK\r\ncontent-length: 1048577\r\nconnection: close\r\n\r\n{}".to_vec()
+        })
+        .await;
+        let err = plain_client().get(url).await.unwrap_err();
+        assert!(matches!(err, FetchError::Parse(_)), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            "unexpected response: response larger than 1048576 bytes"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_undeclared_body_over_the_cap_is_cut_off_while_reading() {
+        let (url, _) = canned_server(|_| {
+            let mut response = b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n".to_vec();
+            response.resize(response.len() + MAX_BODY_BYTES + 1, b' ');
+            response
+        })
+        .await;
+        let err = plain_client().get(url).await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "unexpected response: response larger than 1048576 bytes"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_body_that_is_not_utf8_is_a_parse_error() {
+        let (url, _) = canned_server(|_| {
+            b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n\xff\xfe".to_vec()
+        })
+        .await;
+        let err = plain_client().get(url).await.unwrap_err();
+        assert!(matches!(err, FetchError::Parse(_)), "{err:?}");
+        assert!(err.to_string().contains("invalid utf-8"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_body_cut_short_is_a_request_error_without_the_url() {
+        let (url, _) = canned_server(|_| {
+            b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\nconnection: close\r\n\r\n{\"a\"".to_vec()
+        })
+        .await;
+        let err = plain_client().get(url).await.unwrap_err();
+        // Mapped through `http_error`: reqwest's own text, minus the URL.
+        assert_eq!(
+            err.to_string(),
+            "request failed: error decoding response body"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_that_never_answers_times_out_without_the_url() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            // Accept and read, never reply; keep the socket open.
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            std::future::pending::<()>().await;
+        });
+        let client = OpenMeteo {
+            client: client_builder()
+                .timeout(Duration::from_millis(100))
+                .build()
+                .unwrap(),
+        };
+        let url = Url::parse(&format!(
+            "http://{addr}/v1/forecast?latitude=38.72509&longitude=-9.1498&name=Rua+Augusta"
+        ))
+        .unwrap();
+        let err = client.get(url).await.unwrap_err();
+        assert_eq!(err.to_string(), "request failed: timed out");
     }
 
     #[test]

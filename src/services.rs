@@ -91,6 +91,44 @@ impl Services {
         Self::with_warnings_fetch(OpenMeteo::default(), fetch)
     }
 
+    /// A `Services` whose Open-Meteo requests go through `api` (tests
+    /// elsewhere).
+    #[cfg(test)]
+    pub fn with_api(api: OpenMeteo) -> Self {
+        Self::with_warnings_fetch(api.clone(), default_warnings_fetch(api))
+    }
+
+    /// Caches `result` as the forecast just fetched for `location`, so the
+    /// next `forecast` within the TTL (or the backoff) answers from it
+    /// (tests elsewhere).
+    #[cfg(test)]
+    pub async fn seed_forecast(
+        &self,
+        location: &Location,
+        units: Units,
+        result: Result<Forecast, FetchError>,
+    ) {
+        drop(
+            self.forecasts
+                .get(&(place_key(location), units), || async { result })
+                .await,
+        );
+    }
+
+    /// `seed_forecast` for air quality.
+    #[cfg(test)]
+    pub async fn seed_air_quality(
+        &self,
+        location: &Location,
+        result: Result<AirQuality, FetchError>,
+    ) {
+        drop(
+            self.air
+                .get(&place_key(location), || async { result })
+                .await,
+        );
+    }
+
     pub async fn forecast(
         &self,
         location: &Location,
@@ -328,6 +366,45 @@ mod tests {
         }
         // One request in flight, hanging; no second one while it does.
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_open_meteo_is_a_connect_error_for_every_series() {
+        let services = Services::with_api(OpenMeteo::unreachable());
+        let connect = "request failed: could not connect";
+        let forecast = services.forecast(&lisbon(), Units::Metric).await;
+        assert_eq!(forecast.unwrap_err().to_string(), connect);
+        let air = services.air_quality(&lisbon()).await;
+        assert_eq!(air.unwrap_err().to_string(), connect);
+        let places = services.search("Lisbon").await;
+        assert_eq!(places.unwrap_err().to_string(), connect);
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_still_answers_with_the_cached_value() {
+        let services = Services::with_api(OpenMeteo::unreachable());
+        let forecast = crate::views::tests::sample();
+        let air = crate::views::tests::aq();
+        services
+            .seed_forecast(&lisbon(), Units::Metric, Ok(forecast.clone()))
+            .await;
+        services.seed_air_quality(&lisbon(), Ok(air.clone())).await;
+        let f = services
+            .refresh_forecast(&lisbon(), Units::Metric)
+            .await
+            .unwrap();
+        assert_eq!(*f.value, forecast);
+        assert!(f.stale, "marked old: the refresh failed");
+        let a = services.refresh_air_quality(&lisbon()).await.unwrap();
+        assert_eq!(*a.value, air);
+        assert!(a.stale);
+        // Another unit system is another entry: nothing to fall back on.
+        assert!(
+            services
+                .refresh_forecast(&lisbon(), Units::Imperial)
+                .await
+                .is_err()
+        );
     }
 
     #[test]

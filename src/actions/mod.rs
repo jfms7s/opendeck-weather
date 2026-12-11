@@ -683,6 +683,72 @@ mod tests {
         assert!(error.unwrap().contains("characters"));
     }
 
+    #[tokio::test]
+    async fn a_failed_search_tells_the_inspector_why_without_the_search_text() {
+        let services = Services::with_api(crate::open_meteo::OpenMeteo::unreachable());
+        let reply = answer(
+            &services,
+            &Wake::default(),
+            InspectorMessage::Search {
+                query: "Rua Augusta".into(),
+            },
+        )
+        .await;
+        assert_eq!(
+            reply,
+            PluginMessage::SearchResults {
+                query: "Rua Augusta".into(),
+                results: None,
+                error: Some("request failed: could not connect".into()),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn the_inspector_is_told_the_current_default_location() {
+        let services = Services::default();
+        let wake = Wake::default();
+        let ask = || answer(&services, &wake, InspectorMessage::GetDefaultLocation);
+        assert_eq!(
+            ask().await,
+            PluginMessage::DefaultLocation {
+                location: None,
+                error: None
+            }
+        );
+        services.set_default_location(Some(lisbon()));
+        assert_eq!(
+            ask().await,
+            PluginMessage::DefaultLocation {
+                location: Some(lisbon()),
+                error: None
+            }
+        );
+        assert!(!wake.take_refresh_all(), "asking redraws nothing");
+    }
+
+    #[tokio::test]
+    async fn setting_the_default_location_applies_it_and_echoes_it_back() {
+        // No OpenDeck connection in tests: saving is a no-op that succeeds.
+        let services = Services::default();
+        let wake = Wake::default();
+        let reply = answer(
+            &services,
+            &wake,
+            InspectorMessage::SetDefaultLocation { location: porto() },
+        )
+        .await;
+        assert_eq!(
+            reply,
+            PluginMessage::DefaultLocation {
+                location: Some(porto()),
+                error: None
+            }
+        );
+        assert_eq!(services.default_location(), Some(porto()));
+        assert!(wake.take_refresh_all(), "every card redraws for it");
+    }
+
     #[test]
     fn a_query_as_long_as_the_inspector_allows_is_accepted() {
         assert!(!query_too_long(&"x".repeat(MAX_QUERY_CHARS)));

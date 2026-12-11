@@ -388,6 +388,23 @@ mod tests {
     }
 
     #[test]
+    fn every_ipma_type_reads_in_english_on_the_card() {
+        for (ipma, kind, name) in [
+            ("Precipitação", Kind::Rain, "Rain"),
+            ("Vento", Kind::Wind, "Wind"),
+            ("Nevoeiro", Kind::Fog, "Fog"),
+            ("Neve", Kind::Snow, "Snow"),
+            ("Tempo Quente", Kind::Heat, "Heat"),
+            ("Tempo Frio", Kind::Cold, "Cold"),
+            ("Trovoada", Kind::Thunder, "Thunder"),
+            ("Agitação Marítima", Kind::RoughSea, "Rough sea"),
+        ] {
+            assert_eq!(Kind::parse(ipma), Some(kind), "{ipma}");
+            assert_eq!(kind.name(), name, "{kind:?}");
+        }
+    }
+
+    #[test]
     fn a_body_that_is_not_an_array_is_an_error() {
         assert!(matches!(
             parse_warnings(r#"{"error": "down"}"#),
