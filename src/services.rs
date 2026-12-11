@@ -91,6 +91,13 @@ impl Services {
         Self::with_warnings_fetch(OpenMeteo::default(), fetch)
     }
 
+    /// A `Services` whose Open-Meteo requests go through `api` (tests
+    /// elsewhere).
+    #[cfg(test)]
+    pub fn with_api(api: OpenMeteo) -> Self {
+        Self::with_warnings_fetch(api.clone(), default_warnings_fetch(api))
+    }
+
     /// Caches `result` as the forecast just fetched for `location`, so the
     /// next `forecast` within the TTL (or the backoff) answers from it
     /// (tests elsewhere).

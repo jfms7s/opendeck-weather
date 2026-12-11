@@ -75,6 +75,19 @@ impl Default for OpenMeteo {
 }
 
 impl OpenMeteo {
+    /// The shipped client sent through a proxy nothing listens on: every
+    /// request fails to connect and none leaves the machine (tests
+    /// elsewhere).
+    #[cfg(test)]
+    pub(crate) fn unreachable() -> Self {
+        let client = client_builder()
+            .https_only(true)
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:1").expect("static proxy URL"))
+            .build()
+            .expect("reqwest client with static config");
+        Self { client }
+    }
+
     pub(crate) async fn get(&self, url: Url) -> Result<String, FetchError> {
         let mut response = self.client.get(url).send().await.map_err(http_error)?;
         let status = response.status();
