@@ -91,6 +91,23 @@ impl Services {
         Self::with_warnings_fetch(OpenMeteo::default(), fetch)
     }
 
+    /// Caches `result` as the forecast just fetched for `location`, so the
+    /// next `forecast` within the TTL (or the backoff) answers from it
+    /// (tests elsewhere).
+    #[cfg(test)]
+    pub async fn seed_forecast(
+        &self,
+        location: &Location,
+        units: Units,
+        result: Result<Forecast, FetchError>,
+    ) {
+        drop(
+            self.forecasts
+                .get(&(place_key(location), units), || async { result })
+                .await,
+        );
+    }
+
     pub async fn forecast(
         &self,
         location: &Location,

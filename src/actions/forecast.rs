@@ -107,4 +107,96 @@ mod tests {
     fn a_dial_press_toggles_sunrise_and_sunset() {
         assert!(Forecast::dial_press(ForecastView::default()).sun);
     }
+
+    use chrono::TimeZone;
+
+    fn lisbon() -> Location {
+        Location {
+            name: "Lisbon".into(),
+            latitude: 38.72509,
+            longitude: -9.1498,
+            label: None,
+        }
+    }
+
+    /// The card for `settings` at `utc_now`, from a cache holding `cached`.
+    async fn card_from(
+        cached: Result<crate::model::Forecast, FetchError>,
+        settings: &Settings,
+        utc_now: DateTime<Utc>,
+    ) -> Result<Card, FetchError> {
+        let services = Services::default();
+        services
+            .seed_forecast(&lisbon(), settings.units, cached)
+            .await;
+        Forecast::card(
+            &services,
+            &lisbon(),
+            settings,
+            ForecastView::default(),
+            utc_now,
+            None,
+        )
+        .await
+    }
+
+    /// 13:40 UTC on 25 September (a Friday): 14:40 at the sample's UTC+1.
+    fn friday_afternoon() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 9, 25, 13, 40, 0).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_card_shows_the_configured_day_of_the_cached_forecast() {
+        let f = sample_days(24, 7);
+        let card = card_from(Ok(f.clone()), &Settings::default(), friday_afternoon())
+            .await
+            .unwrap();
+        // Tomorrow by default: the 26th, 22°/10°, 20 % chance of rain.
+        assert_eq!(card.value, "22°/10°");
+        assert_eq!(card.key_label.as_deref(), Some("Tomorrow · 20%"));
+        assert!(!card.stale);
+        let monday = Settings {
+            day: 3,
+            ..Settings::default()
+        };
+        let card = card_from(Ok(f), &monday, friday_afternoon()).await.unwrap();
+        assert_eq!(card.value, "24°/10°");
+        assert_eq!(card.label, "Mon 28");
+    }
+
+    #[tokio::test]
+    async fn the_day_turns_over_at_the_locations_midnight_not_utcs() {
+        // 23:30 UTC on the 25th is already 00:30 on the 26th at UTC+1, so
+        // "tomorrow" is the 27th.
+        let late = Utc.with_ymd_and_hms(2026, 9, 25, 23, 30, 0).unwrap();
+        let card = card_from(Ok(sample_days(24, 7)), &Settings::default(), late)
+            .await
+            .unwrap();
+        assert_eq!(card.value, "23°/10°");
+        assert_eq!(card.label, "Tomorrow");
+    }
+
+    #[tokio::test]
+    async fn a_forecast_with_no_day_left_shows_no_data_for_the_place() {
+        let card = card_from(
+            Ok(sample_days(25, 0)),
+            &Settings::default(),
+            friday_afternoon(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(card, views::no_data("Lisbon"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_fetch_is_the_cards_error() {
+        let err = card_from(
+            Err(FetchError::Http("timed out".into())),
+            &Settings::default(),
+            friday_afternoon(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), "request failed: timed out");
+    }
 }
