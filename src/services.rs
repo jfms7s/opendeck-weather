@@ -34,6 +34,20 @@ fn default_warnings_fetch(_: OpenMeteo) -> WarningsFetch {
     Arc::new(|| Box::pin(async { Ok(Vec::new()) }))
 }
 
+/// Geocodes a search text. A seam so tests never reach the network.
+pub type SearchFetch = Arc<
+    dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<Vec<Place>, FetchError>> + Send>>
+        + Send
+        + Sync,
+>;
+
+fn default_search_fetch(api: OpenMeteo) -> SearchFetch {
+    Arc::new(move |query| {
+        let api = api.clone();
+        Box::pin(async move { api.search(&query).await })
+    })
+}
+
 pub const POLICY: CachePolicy = CachePolicy {
     ttl: Duration::from_secs(10 * 60),
     // Under the once-a-minute refresh, so the next refresh after a failure retries.
@@ -55,6 +69,7 @@ fn place_key(location: &Location) -> PlaceKey {
 
 pub struct Services {
     api: OpenMeteo,
+    fetch_search: SearchFetch,
     forecasts: Cache<(PlaceKey, Units), Forecast, FetchError>,
     air: Cache<PlaceKey, AirQuality, FetchError>,
     /// Shared with the background task that refreshes it.
@@ -73,6 +88,7 @@ impl Default for Services {
 impl Services {
     fn with_warnings_fetch(api: OpenMeteo, fetch_warnings: WarningsFetch) -> Self {
         Self {
+            fetch_search: default_search_fetch(api.clone()),
             api,
             forecasts: Cache::new(POLICY),
             air: Cache::new(POLICY),
@@ -86,6 +102,16 @@ impl Services {
     #[cfg(test)]
     pub fn with_warnings(fetch: WarningsFetch) -> Self {
         Self::with_warnings_fetch(OpenMeteo::default(), fetch)
+    }
+
+    /// A `Services` whose location searches go through `fetch` (tests
+    /// elsewhere).
+    #[cfg(test)]
+    pub fn with_search(fetch: SearchFetch) -> Self {
+        Self {
+            fetch_search: fetch,
+            ..Self::default()
+        }
     }
 
     /// A `Services` whose Open-Meteo requests go through `api` (tests
@@ -189,7 +215,7 @@ impl Services {
 
     /// Uncached: only the property inspector's search box calls this.
     pub async fn search(&self, query: &str) -> Result<Vec<Place>, FetchError> {
-        self.api.search(query).await
+        (self.fetch_search)(query.to_owned()).await
     }
 
     pub fn default_location(&self) -> Option<Location> {
