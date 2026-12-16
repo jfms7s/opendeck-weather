@@ -23,8 +23,6 @@ use services::Services;
 use std::sync::Arc;
 use wake::Wake;
 
-// Handlers never block (network work is spawned) and the plugin is idle
-// almost all the time, so two workers are plenty.
 #[tokio::main(worker_threads = 2)]
 async fn main() -> OpenActionResult<()> {
     logging::init();
