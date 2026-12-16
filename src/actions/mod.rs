@@ -663,7 +663,12 @@ mod tests {
 
     #[tokio::test]
     async fn an_overlong_search_is_refused_without_a_request() {
-        let services = Services::default();
+        let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counted = calls.clone();
+        let services = Services::with_search(Arc::new(move |_| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok(Vec::new()) })
+        }));
         let reply = answer(
             &services,
             &Wake::default(),
@@ -677,6 +682,25 @@ mod tests {
         };
         assert_eq!(results, None);
         assert!(error.unwrap().contains("characters"));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_search_as_long_as_the_inspector_allows_reaches_the_geocoder() {
+        let services = Services::with_search(Arc::new(|_| Box::pin(async { Ok(Vec::new()) })));
+        let reply = answer(
+            &services,
+            &Wake::default(),
+            InspectorMessage::Search {
+                query: "x".repeat(MAX_QUERY_CHARS),
+            },
+        )
+        .await;
+        let PluginMessage::SearchResults { results, error, .. } = reply else {
+            panic!("{reply:?}");
+        };
+        assert_eq!(results, Some(Vec::new()));
+        assert_eq!(error, None);
     }
 
     #[tokio::test]
