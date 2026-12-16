@@ -7,9 +7,6 @@
 //! openaction runs event handlers one at a time on its websocket loop, so
 //! no handler here awaits the network: renders and searches are spawned,
 //! and a handler only updates in-memory state.
-//!
-//! Adding an action: see the checklist in the design note (vault,
-//! `personal/projects/opendeck-weather/design`).
 
 pub mod air_quality;
 pub mod forecast;
@@ -505,8 +502,7 @@ async fn answer(services: &Services, wake: &Wake, message: InspectorMessage) -> 
             if let Err(e) = &saved {
                 log::warn!("saving the default location failed: {e}");
             }
-            // Applied even when unsaved (ruling 2026-10-08): the keys follow
-            // it until a restart, and the reply says it wasn't saved.
+            // Applied even when unsaved: the keys follow it until a restart.
             apply_default_location(services, wake, location.clone());
             default_location_reply(location, saved)
         }

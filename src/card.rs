@@ -9,10 +9,7 @@
 //! with `with_key_label` - so what a key shows is a decision each view
 //! makes, and the per-view tests in `views.rs` pin it.
 //!
-//! Key text is drawn inside the image rather than sent as the native title:
-//! OpenDeck paints native titles with each key's own font/size/alignment on
-//! top of the image, which on a small key made the text hard to read and
-//! inconsistent between tiles (same rationale as opendeck-claude-usage).
+//! Key text is drawn inside the image, not sent as the native title.
 
 use crate::glyphs::{self, Glyph};
 use crate::ipma::Level;

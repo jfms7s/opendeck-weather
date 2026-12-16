@@ -1130,7 +1130,6 @@ pub(crate) mod tests {
         assert_eq!(next_sun(&f, at(25, 19, 0)).unwrap(), "Sunset 28m");
         assert_eq!(next_sun(&f, at(25, 19, 27)).unwrap(), "Sunset 1m");
         assert_eq!(next_sun(&f, at(25, 17, 28)).unwrap(), "Sunset 2h00");
-        // After sunset: tomorrow's sunrise, a countdown within 12 hours.
         // At sunset and after: tomorrow's sunrise, still within 12 hours.
         assert_eq!(next_sun(&f, at(25, 19, 28)).unwrap(), "Sunrise 11h58");
         assert_eq!(next_sun(&f, at(25, 20, 0)).unwrap(), "Sunrise 11h26");

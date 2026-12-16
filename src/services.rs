@@ -35,11 +35,8 @@ fn default_warnings_fetch(_: OpenMeteo) -> WarningsFetch {
 }
 
 pub const POLICY: CachePolicy = CachePolicy {
-    // Open-Meteo's models update hourly at best; 10 minutes keeps "current"
-    // conditions honest without hammering a free service.
     ttl: Duration::from_secs(10 * 60),
-    // A little under the once-a-minute refresh, so after a failure the next
-    // refresh always retries - the README promises recovery within a minute.
+    // Under the once-a-minute refresh, so the next refresh after a failure retries.
     retry_after: Duration::from_secs(55),
     stale_after: Duration::from_secs(3 * 60 * 60),
 };
