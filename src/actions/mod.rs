@@ -1,8 +1,9 @@
 //! The OpenDeck side of every action, written once: `CardAction<B>` is the
 //! `openaction::Action` for any `Behavior` - the per-action part, which is
 //! just a UUID, a view type, how input changes the view, and how to build
-//! the card. Also here: drawing a `Card` on whichever surface an instance
-//! lives on, and the property inspector's requests.
+//! the card. The action types are listed once, in `actions!`. Drawing a
+//! `Card` on whichever surface an instance lives on is in `surface`; the
+//! property inspector's requests and the global settings are in `inspector`.
 //!
 //! openaction runs event handlers one at a time on its websocket loop, so
 //! no handler here awaits the network: renders and searches are spawned,
@@ -10,12 +11,17 @@
 
 pub mod air_quality;
 pub mod forecast;
+mod inspector;
+mod surface;
 pub mod weather;
 
-use crate::card::{self, Card, Layout};
+pub use inspector::GlobalSettingsHandler;
+pub use surface::Surface;
+
+use crate::card::Card;
 use crate::ipma;
-use crate::model::{GlobalSettings, Location, Place, Settings};
-use crate::open_meteo::{FetchError, MAX_QUERY_CHARS};
+use crate::model::{Location, Settings};
+use crate::open_meteo::FetchError;
 use crate::scheduler::{Scheduled, VIEW_TIMEOUT};
 use crate::services::Services;
 use crate::tracker::{Frame, Tracker};
@@ -23,23 +29,23 @@ use crate::views;
 use crate::wake::Wake;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use openaction::global_events::{DidReceiveGlobalSettingsEvent, GlobalEventHandler};
+use inspector::{InspectorMessage, answer};
 use openaction::{Action, Instance, OpenActionResult};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::marker::PhantomData;
 use std::sync::Arc;
+use surface::show;
 use tokio::time::Instant;
-
-/// The wire value OpenDeck sends as `Instance::controller` for a key (vs.
-/// `"Encoder"` for a dial).
-const KEYPAD_CONTROLLER: &str = "Keypad";
 
 /// What makes one action different from another.
 #[async_trait]
 pub trait Behavior: Send + Sync + 'static {
     /// Action UUID, as in `assets/manifest.json`.
     const UUID: &'static str;
+    /// Its icon: the file stem in `assets/icons/` and the glyph it is drawn
+    /// from (`glyphs::icon_sources`).
+    #[cfg_attr(not(test), allow(dead_code))] // read by the icon tests only
+    const ICON: (&'static str, crate::glyphs::Glyph);
     /// Its scrolled/toggled UI state (see `view_state`).
     type View: Copy + Default + PartialEq + Send + Sync + 'static;
 
@@ -81,15 +87,31 @@ pub trait Behavior: Send + Sync + 'static {
     ) -> Result<Card, FetchError>;
 }
 
-/// Constructs and registers every action with openaction. The one list of
-/// actions; the scheduler gets the same list back.
-pub async fn register_all(services: &Arc<Services>, wake: &Arc<Wake>) -> Vec<Arc<dyn Scheduled>> {
-    vec![
-        register::<weather::Weather>(services, wake).await,
-        register::<forecast::Forecast>(services, wake).await,
-        register::<air_quality::AirQuality>(services, wake).await,
-    ]
+/// The one list of actions. Expands to `register_all`, which constructs and
+/// registers each with openaction (the scheduler gets the same list back),
+/// and, for the tests, to every action's UUID and icon.
+macro_rules! actions {
+    ($($t:ty),+ $(,)?) => {
+        pub async fn register_all(
+            services: &Arc<Services>,
+            wake: &Arc<Wake>,
+        ) -> Vec<Arc<dyn Scheduled>> {
+            vec![$(register::<$t>(services, wake).await),+]
+        }
+
+        #[cfg(test)]
+        pub(crate) const ALL_UUIDS: &[&str] = &[$(<$t as Behavior>::UUID),+];
+
+        #[cfg(test)]
+        pub(crate) const ACTION_ICONS: &[(&str, crate::glyphs::Glyph)] = &[$(<$t as Behavior>::ICON),+];
+    };
 }
+
+actions!(
+    weather::Weather,
+    forecast::Forecast,
+    air_quality::AirQuality
+);
 
 async fn register<B: Behavior>(services: &Arc<Services>, wake: &Arc<Wake>) -> Arc<dyn Scheduled> {
     let action = CardAction::<B>::new(services.clone(), wake.clone());
@@ -365,436 +387,187 @@ impl<B: Behavior> Action for CardAction<B> {
     }
 }
 
-/// Where a card is drawn: a key or a dial. `Instance` in production; a
-/// recording fake in tests.
-#[async_trait]
-pub trait Surface: Send + Sync {
-    fn controller(&self) -> &str;
-    async fn set_title(&self, title: String) -> OpenActionResult<()>;
-    async fn set_image(&self, image: String) -> OpenActionResult<()>;
-    async fn set_feedback(&self, feedback: Value) -> OpenActionResult<()>;
-    /// Switches a dial's touch strip to another layout (`setFeedbackLayout`).
-    async fn set_layout(&self, layout: Layout) -> OpenActionResult<()>;
-}
+/// What the host tests and the `surface`/`inspector` tests share.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use crate::card::Layout;
+    use crate::glyphs::Glyph;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::sync::Notify;
 
-#[async_trait]
-impl Surface for Instance {
-    fn controller(&self) -> &str {
-        &self.controller
+    /// Records what was sent to it.
+    pub(crate) struct FakeSurface {
+        pub(crate) controller: &'static str,
+        pub(crate) sent: Mutex<Vec<(&'static str, String)>>,
+        /// The next `set_image` fails (and records nothing).
+        pub(crate) fail_next_image: AtomicBool,
     }
 
-    async fn set_title(&self, title: String) -> OpenActionResult<()> {
-        Instance::set_title(self, Some(title), None).await
-    }
-
-    async fn set_image(&self, image: String) -> OpenActionResult<()> {
-        Instance::set_image(self, Some(image), None).await
-    }
-
-    async fn set_feedback(&self, feedback: Value) -> OpenActionResult<()> {
-        Instance::set_feedback(self, &feedback).await
-    }
-
-    async fn set_layout(&self, layout: Layout) -> OpenActionResult<()> {
-        Instance::set_feedback_layout(self, layout.path().to_string()).await
-    }
-}
-
-/// Draws `card`. `first`: the first frame since the instance appeared.
-/// `layout`: a dial must switch to it before the feedback (keys have none).
-async fn show(
-    surface: &impl Surface,
-    card: &Card,
-    first: bool,
-    layout: Option<Layout>,
-) -> OpenActionResult<()> {
-    if surface.controller() == KEYPAD_CONTROLLER {
-        if first {
-            // The text is drawn inside the image; clear the native title
-            // (once per appearance) so OpenDeck doesn't paint a second copy.
-            surface.set_title(String::new()).await?;
-        }
-        surface.set_image(card::key_image(card)).await
-    } else {
-        if let Some(layout) = layout {
-            surface.set_layout(layout).await?;
-        }
-        surface.set_feedback(card::feedback(card)).await
-    }
-}
-
-/// Requests from the property inspector (`sendToPlugin`).
-#[derive(Debug, Deserialize, PartialEq)]
-#[serde(tag = "event", rename_all = "camelCase")]
-enum InspectorMessage {
-    /// Geocode a city or postal code - the plugin does it so the inspector
-    /// needs no network access of its own.
-    Search { query: String },
-    /// Which location instances without their own one use.
-    GetDefaultLocation,
-    /// Make `location` the plugin-wide default.
-    SetDefaultLocation { location: Location },
-}
-
-/// Replies to the property inspector (`sendToPropertyInspector`).
-#[derive(Debug, Serialize, PartialEq)]
-#[serde(tag = "event", rename_all = "camelCase")]
-enum PluginMessage {
-    SearchResults {
-        query: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        results: Option<Vec<Place>>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
-    DefaultLocation {
-        location: Option<Location>,
-        /// Set when saving it failed: the keys follow it until a restart.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
-}
-
-/// The reply to `SetDefaultLocation`: the location either way (it is applied
-/// in memory regardless), plus the error when it couldn't be saved.
-fn default_location_reply(location: Option<Location>, saved: Result<(), String>) -> PluginMessage {
-    PluginMessage::DefaultLocation {
-        location,
-        error: saved.err(),
-    }
-}
-
-async fn answer(services: &Services, wake: &Wake, message: InspectorMessage) -> PluginMessage {
-    match message {
-        InspectorMessage::Search { query } => {
-            let (results, error) = if query_too_long(&query) {
-                (
-                    None,
-                    Some(format!("search text over {MAX_QUERY_CHARS} characters")),
-                )
-            } else {
-                match services.search(&query).await {
-                    Ok(results) => (Some(results), None),
-                    Err(e) => {
-                        log::warn!("location search failed: {e}");
-                        (None, Some(e.to_string()))
-                    }
-                }
-            };
-            PluginMessage::SearchResults {
-                query,
-                results,
-                error,
+    impl FakeSurface {
+        pub(crate) fn new(controller: &'static str) -> Self {
+            FakeSurface {
+                controller,
+                sent: Mutex::default(),
+                fail_next_image: AtomicBool::new(false),
             }
         }
-        InspectorMessage::GetDefaultLocation => PluginMessage::DefaultLocation {
-            location: services.default_location(),
-            error: None,
-        },
-        InspectorMessage::SetDefaultLocation { location } => {
-            let location = Some(location);
-            let global = GlobalSettings {
-                default_location: location.clone(),
-            };
-            let saved = openaction::set_global_settings(&global)
-                .await
-                .map_err(|e| e.to_string());
-            if let Err(e) = &saved {
-                log::warn!("saving the default location failed: {e}");
-            }
-            // Applied even when unsaved: the keys follow it until a restart.
-            apply_default_location(services, wake, location.clone());
-            default_location_reply(location, saved)
+
+        pub(crate) fn take(&self) -> Vec<(&'static str, String)> {
+            std::mem::take(&mut *self.sent.lock().unwrap())
         }
     }
-}
 
-/// Longer than the geocoder is asked for (counted in characters, as the
-/// inspector's `maxlength` counts them).
-fn query_too_long(query: &str) -> bool {
-    query.chars().count() > MAX_QUERY_CHARS
-}
-
-fn apply_default_location(services: &Services, wake: &Wake, location: Option<Location>) {
-    if services.set_default_location(location) {
-        wake.refresh_all();
-    }
-}
-
-/// Loads the plugin-wide settings when the plugin connects, and follows
-/// changes to them.
-pub struct GlobalSettingsHandler {
-    pub services: Arc<Services>,
-    pub wake: Arc<Wake>,
-}
-
-impl GlobalSettingsHandler {
-    /// The stored global settings arrived. Plain `fn`, like the action
-    /// handlers' bodies. They are the source of truth: unreadable ones mean
-    /// no default, the same as `null`.
-    fn on_global_settings(&self, settings: Value) {
-        let global: GlobalSettings = serde_json::from_value(settings).unwrap_or_default();
-        apply_default_location(&self.services, &self.wake, global.default_location);
-    }
-}
-
-#[async_trait]
-impl GlobalEventHandler for GlobalSettingsHandler {
-    async fn plugin_ready(&self) -> OpenActionResult<()> {
-        openaction::get_global_settings().await
+    #[async_trait]
+    impl Surface for FakeSurface {
+        fn controller(&self) -> &str {
+            self.controller
+        }
+        async fn set_title(&self, title: String) -> OpenActionResult<()> {
+            self.sent.lock().unwrap().push(("title", title));
+            Ok(())
+        }
+        async fn set_image(&self, image: String) -> OpenActionResult<()> {
+            if self.fail_next_image.swap(false, Ordering::SeqCst) {
+                let broken = serde_json::from_str::<Value>("{").unwrap_err();
+                return Err(openaction::OpenActionError::Serde(broken));
+            }
+            self.sent.lock().unwrap().push(("image", image));
+            Ok(())
+        }
+        async fn set_feedback(&self, feedback: Value) -> OpenActionResult<()> {
+            self.sent
+                .lock()
+                .unwrap()
+                .push(("feedback", feedback.to_string()));
+            Ok(())
+        }
+        async fn set_layout(&self, layout: Layout) -> OpenActionResult<()> {
+            self.sent
+                .lock()
+                .unwrap()
+                .push(("layout", layout.path().to_string()));
+            Ok(())
+        }
     }
 
-    async fn did_receive_global_settings(
-        &self,
-        event: DidReceiveGlobalSettingsEvent,
-    ) -> OpenActionResult<()> {
-        self.on_global_settings(event.payload.settings);
-        Ok(())
+    /// View 50 and up draws a chart, so it needs the timeline layout.
+    pub(crate) fn echo_card(view: i32) -> Card {
+        let card = Card::new(Glyph::Pin, view.to_string(), "label", "detail");
+        if view >= 50 {
+            card.with_timeline(format!("<svg>{view}</svg>"))
+        } else {
+            card
+        }
+    }
+
+    /// Shows its view as the value; view 100 waits for `GATE` first, so a
+    /// test can change the state while a render is in flight.
+    pub(crate) struct Echo;
+    pub(crate) static GATE: std::sync::LazyLock<Notify> = std::sync::LazyLock::new(Notify::new);
+
+    #[async_trait]
+    impl Behavior for Echo {
+        const UUID: &'static str = "test.echo";
+        const ICON: (&'static str, Glyph) = ("echo", Glyph::Pin);
+        type View = i32;
+        fn key_press(v: i32) -> i32 {
+            v + 1
+        }
+        fn dial_rotate(v: i32, ticks: i16) -> i32 {
+            v + i32::from(ticks)
+        }
+        fn dial_press(_: i32) -> i32 {
+            0
+        }
+        async fn card(
+            _: &Services,
+            _: &Location,
+            _: &Settings,
+            view: i32,
+            _: DateTime<Utc>,
+            _: Option<ipma::Active>,
+        ) -> Result<Card, FetchError> {
+            if view == 100 {
+                GATE.notified().await;
+            }
+            Ok(echo_card(view))
+        }
+        async fn refresh(
+            _: &Services,
+            location: &Location,
+            _: &Settings,
+        ) -> Result<(), FetchError> {
+            *REFRESHES
+                .lock()
+                .unwrap()
+                .entry(location.name.clone())
+                .or_default() += 1;
+            Ok(())
+        }
+    }
+
+    /// `Echo::refresh` calls per location name (tests run in parallel, so
+    /// each test that refreshes uses its own name).
+    pub(crate) static REFRESHES: std::sync::LazyLock<
+        Mutex<std::collections::HashMap<String, u32>>,
+    > = std::sync::LazyLock::new(Mutex::default);
+
+    pub(crate) fn refreshes(name: &str) -> u32 {
+        REFRESHES.lock().unwrap().get(name).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn located_at(name: &str) -> Settings {
+        let mut s = located();
+        s.location.as_mut().unwrap().name = name.into();
+        s
+    }
+
+    pub(crate) async fn settle() {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    pub(crate) fn located() -> Settings {
+        Settings {
+            location: Some(Location {
+                name: "Lisbon".into(),
+                latitude: 38.7,
+                longitude: -9.1,
+                label: None,
+            }),
+            ..Settings::default()
+        }
+    }
+
+    pub(crate) fn echo() -> CardAction<Echo> {
+        CardAction::new(Arc::default(), Arc::default())
+    }
+
+    pub(crate) fn lisbon() -> Location {
+        located().location.unwrap()
+    }
+
+    pub(crate) fn porto() -> Location {
+        Location {
+            name: "Porto".into(),
+            latitude: 41.1,
+            longitude: -8.6,
+            label: None,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::test_support::*;
     use super::*;
-    use crate::glyphs::Glyph;
+    use crate::card;
     use crate::model::{AqiScale, Units};
-    use crate::open_meteo::FORECAST_DAYS;
+    use crate::open_meteo::{FORECAST_DAYS, MAX_QUERY_CHARS};
     use serde_json::json;
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use tokio::sync::Notify;
-
-    const ALL_UUIDS: [&str; 3] = [
-        weather::Weather::UUID,
-        forecast::Forecast::UUID,
-        air_quality::AirQuality::UUID,
-    ];
-
-    #[test]
-    fn parses_the_inspectors_requests() {
-        let msg: InspectorMessage =
-            serde_json::from_value(json!({"event": "search", "query": "Porto"})).unwrap();
-        assert_eq!(
-            msg,
-            InspectorMessage::Search {
-                query: "Porto".into()
-            }
-        );
-        let lisbon = Location {
-            name: "Lisbon".into(),
-            latitude: 38.72,
-            longitude: -9.13,
-            label: Some("Lisbon, Portugal".into()),
-        };
-        let msg: InspectorMessage = serde_json::from_value(json!({
-            "event": "setDefaultLocation",
-            "location": {"name": "Lisbon", "latitude": 38.72, "longitude": -9.13,
-                         "label": "Lisbon, Portugal"}
-        }))
-        .unwrap();
-        assert_eq!(
-            msg,
-            InspectorMessage::SetDefaultLocation { location: lisbon }
-        );
-        // Clearing the default isn't part of the protocol (no UI sends it):
-        // `send_to_plugin` ignores it as an unknown message.
-        assert!(
-            serde_json::from_value::<InspectorMessage>(
-                json!({"event": "setDefaultLocation", "location": null})
-            )
-            .is_err()
-        );
-        let msg: InspectorMessage =
-            serde_json::from_value(json!({"event": "getDefaultLocation"})).unwrap();
-        assert_eq!(msg, InspectorMessage::GetDefaultLocation);
-    }
-
-    #[test]
-    fn replies_have_the_shape_the_inspector_reads() {
-        let ok = PluginMessage::SearchResults {
-            query: "Porto".into(),
-            results: Some(vec![]),
-            error: None,
-        };
-        assert_eq!(
-            serde_json::to_value(ok).unwrap(),
-            json!({"event": "searchResults", "query": "Porto", "results": []})
-        );
-        let failed = PluginMessage::SearchResults {
-            query: "Porto".into(),
-            results: None,
-            error: Some("timed out".into()),
-        };
-        assert_eq!(
-            serde_json::to_value(failed).unwrap(),
-            json!({"event": "searchResults", "query": "Porto", "error": "timed out"})
-        );
-        let default = PluginMessage::DefaultLocation {
-            location: None,
-            error: None,
-        };
-        assert_eq!(
-            serde_json::to_value(default).unwrap(),
-            json!({"event": "defaultLocation", "location": null})
-        );
-        let saved = default_location_reply(None, Ok(()));
-        assert_eq!(
-            serde_json::to_value(saved).unwrap(),
-            json!({"event": "defaultLocation", "location": null})
-        );
-    }
-
-    #[test]
-    fn an_unsaved_default_location_is_reported_to_the_inspector() {
-        let lisbon = Location {
-            name: "Lisbon".into(),
-            latitude: 38.72,
-            longitude: -9.13,
-            label: None,
-        };
-        let reply = default_location_reply(Some(lisbon), Err("closed".into()));
-        assert_eq!(
-            serde_json::to_value(reply).unwrap(),
-            json!({"event": "defaultLocation",
-                   "location": {"name": "Lisbon", "latitude": 38.72, "longitude": -9.13},
-                   "error": "closed"})
-        );
-    }
-
-    #[tokio::test]
-    async fn an_overlong_search_is_refused_without_a_request() {
-        let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let counted = calls.clone();
-        let services = Services::with_search(Arc::new(move |_| {
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Box::pin(async { Ok(Vec::new()) })
-        }));
-        let reply = answer(
-            &services,
-            &Wake::default(),
-            InspectorMessage::Search {
-                query: "x".repeat(MAX_QUERY_CHARS + 1),
-            },
-        )
-        .await;
-        let PluginMessage::SearchResults { results, error, .. } = reply else {
-            panic!("{reply:?}");
-        };
-        assert_eq!(results, None);
-        assert!(error.unwrap().contains("characters"));
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test]
-    async fn a_search_as_long_as_the_inspector_allows_reaches_the_geocoder() {
-        let services = Services::with_search(Arc::new(|_| Box::pin(async { Ok(Vec::new()) })));
-        let reply = answer(
-            &services,
-            &Wake::default(),
-            InspectorMessage::Search {
-                query: "x".repeat(MAX_QUERY_CHARS),
-            },
-        )
-        .await;
-        let PluginMessage::SearchResults { results, error, .. } = reply else {
-            panic!("{reply:?}");
-        };
-        assert_eq!(results, Some(Vec::new()));
-        assert_eq!(error, None);
-    }
-
-    #[tokio::test]
-    async fn a_failed_search_tells_the_inspector_why_without_the_search_text() {
-        let services = Services::with_api(crate::open_meteo::OpenMeteo::unreachable());
-        let reply = answer(
-            &services,
-            &Wake::default(),
-            InspectorMessage::Search {
-                query: "Rua Augusta".into(),
-            },
-        )
-        .await;
-        assert_eq!(
-            reply,
-            PluginMessage::SearchResults {
-                query: "Rua Augusta".into(),
-                results: None,
-                error: Some("request failed: could not connect".into()),
-            }
-        );
-    }
-
-    #[tokio::test]
-    async fn the_inspector_is_told_the_current_default_location() {
-        let services = Services::default();
-        let wake = Wake::default();
-        let ask = || answer(&services, &wake, InspectorMessage::GetDefaultLocation);
-        assert_eq!(
-            ask().await,
-            PluginMessage::DefaultLocation {
-                location: None,
-                error: None
-            }
-        );
-        services.set_default_location(Some(lisbon()));
-        assert_eq!(
-            ask().await,
-            PluginMessage::DefaultLocation {
-                location: Some(lisbon()),
-                error: None
-            }
-        );
-        assert!(!wake.take_refresh_all(), "asking redraws nothing");
-    }
-
-    #[tokio::test]
-    async fn setting_the_default_location_applies_it_and_echoes_it_back() {
-        // No OpenDeck connection in tests: saving is a no-op that succeeds.
-        let services = Services::default();
-        let wake = Wake::default();
-        let reply = answer(
-            &services,
-            &wake,
-            InspectorMessage::SetDefaultLocation { location: porto() },
-        )
-        .await;
-        assert_eq!(
-            reply,
-            PluginMessage::DefaultLocation {
-                location: Some(porto()),
-                error: None
-            }
-        );
-        assert_eq!(services.default_location(), Some(porto()));
-        assert!(wake.take_refresh_all(), "every card redraws for it");
-    }
-
-    #[test]
-    fn a_query_as_long_as_the_inspector_allows_is_accepted() {
-        assert!(!query_too_long(&"x".repeat(MAX_QUERY_CHARS)));
-        assert!(query_too_long(&"x".repeat(MAX_QUERY_CHARS + 1)));
-        assert!(
-            !query_too_long(&"ã".repeat(MAX_QUERY_CHARS)),
-            "characters, not bytes"
-        );
-    }
-
-    #[test]
-    fn a_new_default_location_is_stored_and_redraws_everything() {
-        let services = Services::default();
-        let wake = Wake::default();
-        let lisbon = Location {
-            name: "Lisbon".into(),
-            latitude: 38.7,
-            longitude: -9.1,
-            label: None,
-        };
-        apply_default_location(&services, &wake, Some(lisbon.clone()));
-        assert_eq!(services.default_location(), Some(lisbon.clone()));
-        assert!(wake.take_refresh_all());
-        apply_default_location(&services, &wake, Some(lisbon));
-        assert!(!wake.take_refresh_all(), "unchanged: nothing to redraw");
-    }
 
     #[test]
     fn every_action_uuid_is_in_the_shipped_manifest() {
@@ -808,7 +581,7 @@ mod tests {
             .collect();
         assert_eq!(uuids.len(), ALL_UUIDS.len());
         for uuid in ALL_UUIDS {
-            assert!(uuids.contains(&uuid), "{uuid} missing from manifest");
+            assert!(uuids.contains(uuid), "{uuid} missing from manifest");
         }
     }
 
@@ -897,137 +670,6 @@ mod tests {
         assert_eq!(name(&AqiScale::European), "european");
     }
 
-    /// Records what was sent to it.
-    struct FakeSurface {
-        controller: &'static str,
-        sent: Mutex<Vec<(&'static str, String)>>,
-        /// The next `set_image` fails (and records nothing).
-        fail_next_image: AtomicBool,
-    }
-
-    impl FakeSurface {
-        fn new(controller: &'static str) -> Self {
-            FakeSurface {
-                controller,
-                sent: Mutex::default(),
-                fail_next_image: AtomicBool::new(false),
-            }
-        }
-
-        fn take(&self) -> Vec<(&'static str, String)> {
-            std::mem::take(&mut *self.sent.lock().unwrap())
-        }
-    }
-
-    #[async_trait]
-    impl Surface for FakeSurface {
-        fn controller(&self) -> &str {
-            self.controller
-        }
-        async fn set_title(&self, title: String) -> OpenActionResult<()> {
-            self.sent.lock().unwrap().push(("title", title));
-            Ok(())
-        }
-        async fn set_image(&self, image: String) -> OpenActionResult<()> {
-            if self.fail_next_image.swap(false, Ordering::SeqCst) {
-                let broken = serde_json::from_str::<Value>("{").unwrap_err();
-                return Err(openaction::OpenActionError::Serde(broken));
-            }
-            self.sent.lock().unwrap().push(("image", image));
-            Ok(())
-        }
-        async fn set_feedback(&self, feedback: Value) -> OpenActionResult<()> {
-            self.sent
-                .lock()
-                .unwrap()
-                .push(("feedback", feedback.to_string()));
-            Ok(())
-        }
-        async fn set_layout(&self, layout: Layout) -> OpenActionResult<()> {
-            self.sent
-                .lock()
-                .unwrap()
-                .push(("layout", layout.path().to_string()));
-            Ok(())
-        }
-    }
-
-    /// View 50 and up draws a chart, so it needs the timeline layout.
-    fn echo_card(view: i32) -> Card {
-        let card = Card::new(Glyph::Pin, view.to_string(), "label", "detail");
-        if view >= 50 {
-            card.with_timeline(format!("<svg>{view}</svg>"))
-        } else {
-            card
-        }
-    }
-
-    /// Shows its view as the value; view 100 waits for `GATE` first, so a
-    /// test can change the state while a render is in flight.
-    struct Echo;
-    static GATE: std::sync::LazyLock<Notify> = std::sync::LazyLock::new(Notify::new);
-
-    #[async_trait]
-    impl Behavior for Echo {
-        const UUID: &'static str = "test.echo";
-        type View = i32;
-        fn key_press(v: i32) -> i32 {
-            v + 1
-        }
-        fn dial_rotate(v: i32, ticks: i16) -> i32 {
-            v + i32::from(ticks)
-        }
-        fn dial_press(_: i32) -> i32 {
-            0
-        }
-        async fn card(
-            _: &Services,
-            _: &Location,
-            _: &Settings,
-            view: i32,
-            _: DateTime<Utc>,
-            _: Option<ipma::Active>,
-        ) -> Result<Card, FetchError> {
-            if view == 100 {
-                GATE.notified().await;
-            }
-            Ok(echo_card(view))
-        }
-        async fn refresh(
-            _: &Services,
-            location: &Location,
-            _: &Settings,
-        ) -> Result<(), FetchError> {
-            *REFRESHES
-                .lock()
-                .unwrap()
-                .entry(location.name.clone())
-                .or_default() += 1;
-            Ok(())
-        }
-    }
-
-    /// `Echo::refresh` calls per location name (tests run in parallel, so
-    /// each test that refreshes uses its own name).
-    static REFRESHES: std::sync::LazyLock<Mutex<std::collections::HashMap<String, u32>>> =
-        std::sync::LazyLock::new(Mutex::default);
-
-    fn refreshes(name: &str) -> u32 {
-        REFRESHES.lock().unwrap().get(name).copied().unwrap_or(0)
-    }
-
-    fn located_at(name: &str) -> Settings {
-        let mut s = located();
-        s.location.as_mut().unwrap().name = name.into();
-        s
-    }
-
-    async fn settle() {
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
-    }
-
     #[tokio::test]
     async fn releasing_a_dial_turned_while_pressed_is_not_a_press() {
         let action = echo();
@@ -1102,95 +744,6 @@ mod tests {
         action.render_on("k", &key).await;
         assert_eq!(refreshes("redraw"), 1);
         assert_eq!(key.take()[1], ("image", card::key_image(&echo_card(0))));
-    }
-
-    fn located() -> Settings {
-        Settings {
-            location: Some(Location {
-                name: "Lisbon".into(),
-                latitude: 38.7,
-                longitude: -9.1,
-                label: None,
-            }),
-            ..Settings::default()
-        }
-    }
-
-    fn echo() -> CardAction<Echo> {
-        CardAction::new(Arc::default(), Arc::default())
-    }
-
-    #[tokio::test]
-    async fn a_key_gets_its_title_cleared_once_then_only_changed_images() {
-        let action = echo();
-        let key = FakeSurface::new("Keypad");
-        action.tracker.track("k", located());
-
-        action.render_on("k", &key).await;
-        assert_eq!(
-            key.take(),
-            [
-                ("title", String::new()),
-                ("image", card::key_image(&echo_card(0)))
-            ]
-        );
-
-        action.render_on("k", &key).await;
-        assert!(key.take().is_empty(), "an unchanged card is not re-sent");
-
-        action.tracker.interact("k", Echo::key_press);
-        action.render_on("k", &key).await;
-        assert_eq!(key.take(), [("image", card::key_image(&echo_card(1)))]);
-    }
-
-    #[tokio::test]
-    async fn a_dial_gets_feedback_and_never_an_image_or_title() {
-        let action = echo();
-        let dial = FakeSurface::new("Encoder");
-        action.tracker.track("d", located());
-        action.render_on("d", &dial).await;
-        assert_eq!(
-            dial.take(),
-            [("feedback", card::feedback(&echo_card(0)).to_string())]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_dial_switches_layout_once_on_each_change_and_a_key_never() {
-        let action = echo();
-        let dial = FakeSurface::new("Encoder");
-        action.tracker.track("d", located());
-        let to = |view: i32| {
-            action.tracker.interact("d", |_| view);
-        };
-        action.render_on("d", &dial).await;
-        to(50);
-        action.render_on("d", &dial).await;
-        to(51);
-        action.render_on("d", &dial).await;
-        action.render_on("d", &dial).await;
-        to(1);
-        action.render_on("d", &dial).await;
-        let feedback = |v| ("feedback", card::feedback(&echo_card(v)).to_string());
-        let timeline = ("layout", Layout::Timeline.path().to_string());
-        let plain = ("layout", Layout::Card.path().to_string());
-        assert_eq!(
-            dial.take(),
-            [
-                feedback(0),
-                timeline,
-                feedback(50),
-                feedback(51),
-                plain,
-                feedback(1)
-            ]
-        );
-
-        let key = FakeSurface::new("Keypad");
-        action.tracker.track("k", located());
-        action.tracker.interact("k", |_| 50);
-        action.render_on("k", &key).await;
-        assert!(key.take().iter().all(|(kind, _)| *kind != "layout"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1274,19 +827,6 @@ mod tests {
         assert_eq!(images, [card::key_image(&echo_card(7))]);
     }
 
-    fn lisbon() -> Location {
-        located().location.unwrap()
-    }
-
-    fn porto() -> Location {
-        Location {
-            name: "Porto".into(),
-            latitude: 41.1,
-            longitude: -8.6,
-            label: None,
-        }
-    }
-
     #[tokio::test]
     async fn new_settings_replace_the_tracked_ones() {
         let action = echo();
@@ -1326,62 +866,5 @@ mod tests {
         action.on_inspector_message("k".into(), &json!({"event": "search", "query": "Porto"}));
         action.on_inspector_message("k".into(), &json!({"event": "nonsense"}));
         action.on_inspector_message("k".into(), &json!(42));
-    }
-
-    fn global_settings() -> GlobalSettingsHandler {
-        GlobalSettingsHandler {
-            services: Arc::default(),
-            wake: Arc::default(),
-        }
-    }
-
-    #[test]
-    fn the_saved_default_location_is_loaded_and_redraws_everything() {
-        let handler = global_settings();
-        // The wire shape OpenDeck sends, through openaction's own type.
-        let event: DidReceiveGlobalSettingsEvent = serde_json::from_value(json!({
-            "payload": {"settings": {"default_location": {
-                "name": "Lisbon", "latitude": 38.7, "longitude": -9.1
-            }}}
-        }))
-        .unwrap();
-        handler.on_global_settings(event.payload.settings);
-        assert_eq!(handler.services.default_location(), Some(lisbon()));
-        assert!(handler.wake.take_refresh_all());
-    }
-
-    #[test]
-    fn unreadable_global_settings_mean_no_default_and_never_panic() {
-        let handler = global_settings();
-        for garbage in [
-            json!(null),
-            json!("x"),
-            json!([1]),
-            json!({"default_location": 7}),
-        ] {
-            handler.on_global_settings(garbage);
-            assert_eq!(handler.services.default_location(), None);
-            assert!(!handler.wake.take_refresh_all(), "nothing changed");
-        }
-    }
-
-    #[tokio::test]
-    async fn a_frame_that_failed_to_send_is_sent_again() {
-        let action = echo();
-        let key = FakeSurface::new("Keypad");
-        action.tracker.track("k", located());
-        key.fail_next_image.store(true, Ordering::SeqCst);
-        action.render_on("k", &key).await;
-        assert_eq!(key.take(), [("title", String::new())], "the image failed");
-
-        action.render_on("k", &key).await;
-        assert_eq!(
-            key.take(),
-            [
-                ("title", String::new()),
-                ("image", card::key_image(&echo_card(0)))
-            ],
-            "the same card again, in full"
-        );
     }
 }

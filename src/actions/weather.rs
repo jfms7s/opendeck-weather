@@ -28,6 +28,13 @@ pub struct Weather;
 #[async_trait]
 impl Behavior for Weather {
     const UUID: &'static str = "com.jfms7s.weather.current";
+    const ICON: (&'static str, crate::glyphs::Glyph) = (
+        "weather",
+        crate::glyphs::Glyph::Weather {
+            condition: crate::wmo::Condition::PartlyCloudy,
+            is_day: true,
+        },
+    );
     type View = WeatherView;
 
     fn key_press(view: WeatherView) -> WeatherView {

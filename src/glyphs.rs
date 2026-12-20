@@ -195,23 +195,17 @@ pub fn icon_document(glyph: Glyph) -> String {
 
 /// Which glyph each shipped icon is drawn from (file stem in assets/icons).
 #[cfg(test)]
-pub fn icon_sources() -> [(&'static str, Glyph); 4] {
-    let partly_cloudy = Glyph::Weather {
-        condition: Condition::PartlyCloudy,
-        is_day: true,
-    };
-    [
-        ("icon", partly_cloudy),
-        ("weather", partly_cloudy),
-        (
-            "forecast",
-            Glyph::Weather {
-                condition: Condition::Showers,
-                is_day: true,
-            },
-        ),
-        ("airquality", Glyph::Ring(crate::palette::AQI_GOOD)),
-    ]
+pub fn icon_sources() -> Vec<(&'static str, Glyph)> {
+    let plugin = (
+        "icon",
+        Glyph::Weather {
+            condition: Condition::PartlyCloudy,
+            is_day: true,
+        },
+    );
+    std::iter::once(plugin)
+        .chain(crate::actions::ACTION_ICONS.iter().copied())
+        .collect()
 }
 
 #[cfg(test)]

@@ -23,6 +23,10 @@ pub struct AirQuality;
 #[async_trait]
 impl Behavior for AirQuality {
     const UUID: &'static str = "com.jfms7s.weather.airquality";
+    const ICON: (&'static str, crate::glyphs::Glyph) = (
+        "airquality",
+        crate::glyphs::Glyph::Ring(crate::palette::AQI_GOOD),
+    );
     type View = AirQualityPage;
 
     fn key_press(page: AirQualityPage) -> AirQualityPage {

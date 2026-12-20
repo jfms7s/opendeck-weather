@@ -23,6 +23,13 @@ pub struct Forecast;
 #[async_trait]
 impl Behavior for Forecast {
     const UUID: &'static str = "com.jfms7s.weather.forecast";
+    const ICON: (&'static str, crate::glyphs::Glyph) = (
+        "forecast",
+        crate::glyphs::Glyph::Weather {
+            condition: crate::wmo::Condition::Showers,
+            is_day: true,
+        },
+    );
     type View = ForecastView;
 
     fn key_press(view: ForecastView) -> ForecastView {
