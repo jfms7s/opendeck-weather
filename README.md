@@ -269,11 +269,7 @@ mkdir -p ~/.cache/mutation-tmp
 TMPDIR=~/.cache/mutation-tmp CARGO_BUILD_JOBS=2 cargo mutants -j 2
 ```
 
-- **Scope:** all of `src/` except `src/main.rs` (module wiring no test reaches) and,
-  for now, `query_too_long`: its mutants that let an overlong query through would make
-  `an_overlong_search_is_refused_without_a_request` send it to the real geocoding API, and
-  tests never reach the network. A pure test still pins that function. The exclusion goes
-  once `Services` has a search seam for that test.
+- **Scope:** all of `src/` except `src/main.rs` (module wiring no test reaches).
 - **Baseline:** 81.3% on 2026-12-05 (859 mutants: 532 caught, 2 timed out, 123 missed,
   202 unviable and left out; about 14 minutes locally with `-j 2`). Score = (caught +
   timeout) / (caught + timeout + missed).
