@@ -1211,6 +1211,15 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_weather_day_past_the_end_falls_back_when_the_series_starts_before_today() {
+        // Yesterday, today, tomorrow: only one day ahead is still covered.
+        let f = sample_days(24, 3);
+        let rest = lisbon(&f, WeatherView::Now, now());
+        assert_ne!(lisbon(&f, WeatherView::Day(1), now()), rest);
+        assert_eq!(lisbon(&f, WeatherView::Day(2), now()), rest);
+    }
+
+    #[test]
     fn weather_offset_scrolls_hourly_from_the_current_hour() {
         let c = lisbon(&sample(), WeatherView::Hour(2), now());
         assert_eq!(c.label, "16:00");

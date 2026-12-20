@@ -147,6 +147,7 @@ mod tests {
             WeatherView::Now.scroll(100),
             WeatherView::Hour(WeatherView::MAX_HOURS_AHEAD)
         );
+        assert_eq!(WeatherView::Hour(3).scroll(1), WeatherView::Hour(4));
         assert_eq!(WeatherView::Details.scroll(1), WeatherView::Hour(1));
         assert_eq!(WeatherView::MoreDetails.scroll(1), WeatherView::Hour(1));
     }
@@ -162,6 +163,12 @@ mod tests {
             WeatherView::Day(WeatherView::MAX_DAYS_AHEAD)
         );
         assert_eq!(WeatherView::MAX_DAYS_AHEAD, 6);
+        // A further tick continues from the current day, not from today.
+        assert_eq!(WeatherView::Day(2).scroll_days(1), WeatherView::Day(3));
+        assert_eq!(
+            WeatherView::Now.scroll_days(2).scroll_days(1),
+            WeatherView::Day(3)
+        );
         assert_eq!(
             WeatherView::Day(3).scroll(1),
             WeatherView::Hour(1),

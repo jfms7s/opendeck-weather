@@ -537,6 +537,10 @@ mod tests {
             ("Elvas", 38.8810, -7.1630, "PTG"),
             ("Miranda do Douro", 41.4960, -6.2740, "BGC"),
             ("Vila Real de Santo António", 37.1950, -7.4150, "FAR"),
+            // Degrees of longitude are shorter inland than on the equator:
+            // plain degrees (or the inverse weighting) pick the neighbour.
+            ("near Alandroal", 38.65, -7.25, "EVR"),
+            ("near Foz Côa", 41.1625, -7.1125, "VRL"),
             ("Funchal", 32.6669, -16.9241, "MCS"),
             ("Ponta Delgada", 37.7412, -25.6756, "AOR"),
             ("Santa Cruz das Flores", 39.4530, -31.1270, "AOC"),
@@ -560,6 +564,81 @@ mod tests {
             ("Lisbon, Ohio", 40.7723, -80.7681),
         ] {
             assert_eq!(area_for(&at(lat, lon)), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_outline_is_checked_beside_border_towns_the_islands_and_every_vertex() {
+        // Written out literally on purpose: a probe derived from `MAINLAND`
+        // would follow a vertex that had moved.
+        for (name, lat, lon, expected) in [
+            // Border towns on either side.
+            ("Valença", 42.0272, -8.6425, true),
+            ("Chaves", 41.7406, -7.4719, true),
+            ("Elvas", 38.8810, -7.1630, true),
+            ("Vila Real de Santo António", 37.1950, -7.4150, true),
+            ("Tui", 42.05, -8.64, false),
+            ("Badajoz", 38.88, -6.97, false),
+            ("Ayamonte", 37.21, -7.40, false),
+            ("Salamanca", 40.97, -5.66, false),
+            // The islands' boxes: Madeira's latitude off Morocco is not Madeira.
+            ("Funchal", 32.65, -16.91, true),
+            ("Moroccan coast", 32.5, -9.2, false),
+            ("Madeira's latitude, east of its box", 32.65, -15.9, false),
+            ("Madeira's longitude, south of its box", 32.2, -16.91, false),
+            ("Azores' latitude, mid-Atlantic", 38.0, -20.0, false),
+            // 0.05 degrees east of each mainland vertex: outside along the
+            // land border (the vertices lean into Spain), inside along the
+            // coast, where the outline reaches well offshore.
+            ("Minho mouth", 41.87, -8.82, true),
+            ("Valença-Tui", 42.035, -8.595, true),
+            ("Portela do Homem", 41.84, -8.05, false),
+            ("Melgaço", 42.13, -8.24, true),
+            ("Chaves north", 41.92, -7.75, true),
+            ("north of Chaves", 41.98, -7.37, true),
+            ("Rio de Onor", 41.98, -6.45, false),
+            ("Rio de Onor east", 41.97, -6.5, false),
+            ("Miranda do Douro", 41.58, -6.12, false),
+            ("Miranda south", 41.5, -6.15, false),
+            ("Freixo", 41.09, -6.67, false),
+            ("Barca d'Alva", 41.02, -6.83, false),
+            ("Vilar Formoso", 40.61, -6.73, false),
+            ("Monfortinho", 39.99, -6.8, false),
+            ("Segura", 39.83, -6.9, false),
+            ("Sever mouth", 39.66, -7.45, false),
+            ("Marvão", 39.4, -7.21, false),
+            ("Campo Maior", 39.03, -6.93, false),
+            ("Elvas east", 38.89, -6.99, false),
+            ("Alandroal", 38.7, -7.17, false),
+            ("Mourão", 38.4, -7.23, false),
+            ("Barrancos", 38.2, -6.85, false),
+            ("Serpa", 37.97, -7.15, false),
+            ("Pomarão", 37.55, -7.43, false),
+            ("Alcoutim", 37.35, -7.38, false),
+            ("Ayamonte north", 37.16, -7.355, false),
+            ("Algarve border", 36.8, -7.35, false),
+            ("Algarve offshore", 36.8, -9.25, true),
+            ("west coast", 39.4, -9.75, true),
+            ("Minho coast", 41.86, -9.15, true),
+        ] {
+            assert_eq!(in_portugal(lat, lon), expected, "{name} {lat} {lon}");
+        }
+    }
+
+    #[test]
+    fn the_ray_casting_edges_are_half_open_west_in_east_out() {
+        // A unit square, (lat, lon). A point on an edge is inside only on the
+        // western one, which pins the strict `<` in `inside`.
+        let square = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)];
+        for (lat, lon, expected) in [
+            (0.5, 0.5, true),
+            (0.5, 0.0, true),
+            (0.5, 1.0, false),
+            (0.5, -1.0, false),
+            (0.5, 2.0, false),
+            (1.5, 0.5, false),
+        ] {
+            assert_eq!(inside(&square, lat, lon), expected, "{lat} {lon}");
         }
     }
 }

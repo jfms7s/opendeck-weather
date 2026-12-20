@@ -430,6 +430,68 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 0, "still backing off");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_key_in_use_is_not_evicted_however_old() {
+        let cache = TestCache::new(POLICY);
+        let held = cache.slot(&"held"); // never fetched: nothing recent
+        cache.get(&"idle", || async { Ok(1) }).await.unwrap();
+        tokio::time::advance(POLICY.stale_after * 2).await;
+        cache.get(&"new", || async { Ok(2) }).await.unwrap();
+        assert_eq!(cache.len(), 2, "idle evicted, held and new kept");
+        drop(held);
+        cache.get(&"newer", || async { Ok(3) }).await.unwrap();
+        assert_eq!(cache.len(), 2, "released, the empty slot goes too");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_value_or_error_exactly_stale_after_old_is_abandoned() {
+        let nanosecond = Duration::from_nanos(1);
+        for fail in [false, true] {
+            let cache = TestCache::new(POLICY);
+            let put = async |key: &'static str| {
+                let _ = cache
+                    .get(&key, move || async move {
+                        if fail { Err("down".to_string()) } else { Ok(1) }
+                    })
+                    .await;
+            };
+            put("a").await;
+            tokio::time::advance(POLICY.stale_after - nanosecond).await;
+            put("b").await;
+            assert_eq!(
+                cache.len(),
+                2,
+                "just inside stale_after: kept (fail={fail})"
+            );
+            tokio::time::advance(nanosecond).await;
+            put("c").await;
+            assert_eq!(
+                cache.len(),
+                2,
+                "exactly stale_after: a evicted (fail={fail})"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_value_exactly_stale_after_old_is_not_served_as_a_fallback() {
+        let nanosecond = Duration::from_nanos(1);
+        let (cache, calls) = expired().await;
+        tokio::time::advance(POLICY.stale_after - Duration::from_secs(601) - nanosecond).await;
+        assert_eq!(
+            get(&cache, &calls, Err("down".into())).await,
+            Ok(1),
+            "just inside stale_after"
+        );
+        let (cache, calls) = expired().await;
+        tokio::time::advance(POLICY.stale_after - Duration::from_secs(601)).await;
+        assert_eq!(
+            get(&cache, &calls, Err("down".into())).await,
+            Err("down".into()),
+            "exactly stale_after"
+        );
+    }
+
     async fn get_key(
         cache: &TestCache,
         key: &'static str,

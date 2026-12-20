@@ -891,6 +891,36 @@ mod tests {
     }
 
     #[test]
+    fn a_body_filling_the_cap_exactly_is_accepted_across_chunks() {
+        // 5 + 5 stays under 16 (their product, 25, would not); 10 + 6 fills it.
+        let mut body = Vec::new();
+        append_capped(&mut body, &[b'x'; 5], 16).unwrap();
+        append_capped(&mut body, &[b'x'; 5], 16).unwrap();
+        append_capped(&mut body, &[b'x'; 6], 16).unwrap();
+        assert_eq!(body.len(), 16);
+        assert!(append_capped(&mut body, b"x", 16).is_err());
+        assert_eq!(body.len(), 16, "a refused chunk is not appended");
+    }
+
+    #[test]
+    fn the_hourly_series_reads_is_day_zero_as_night() {
+        let json = r#"{
+            "utc_offset_seconds": 0,
+            "current": {},
+            "hourly": {"time":["2026-09-25T02:00","2026-09-25T12:00","2026-09-25T13:00"],
+                       "temperature_2m":[10,20,21],"weather_code":[0,0,0],
+                       "precipitation_probability":[null,null,null],"is_day":[0,1,null]},
+            "daily": {"time":[],"weather_code":[],"temperature_2m_max":[],"temperature_2m_min":[],
+                      "precipitation_probability_max":[],"sunrise":[],"sunset":[]}
+        }"#;
+        let hours = parse_forecast(json).unwrap().hourly;
+        assert_eq!(
+            hours.iter().map(|h| h.is_day).collect::<Vec<_>>(),
+            [false, true, true]
+        );
+    }
+
+    #[test]
     fn response_bodies_are_capped() {
         let mut body = Vec::new();
         append_capped(&mut body, &[b'x'; 10], 16).unwrap();
