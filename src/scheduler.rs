@@ -123,14 +123,14 @@ mod tests {
             self.looks.fetch_add(1, Ordering::SeqCst);
             !self.tracker.is_empty()
         }
-        fn next_expiry(&self) -> Option<Instant> {
-            self.tracker.next_expiry(VIEW_TIMEOUT)
+        fn ids(&self) -> Vec<String> {
+            self.tracker.ids()
         }
         fn expire(&self) -> Vec<String> {
             self.tracker.expire(VIEW_TIMEOUT)
         }
-        fn ids(&self) -> Vec<String> {
-            self.tracker.ids()
+        fn next_expiry(&self) -> Option<Instant> {
+            self.tracker.next_expiry(VIEW_TIMEOUT)
         }
         fn render_soon(&self, id: String) {
             self.rendered.lock().unwrap().push(id);

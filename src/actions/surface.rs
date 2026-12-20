@@ -74,6 +74,14 @@ mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
 
+    /// What a key gets the first time a card is drawn on it: the title cleared, then the image.
+    fn first_key_frame() -> [(&'static str, String); 2] {
+        [
+            ("title", String::new()),
+            ("image", card::key_image(&echo_card(0))),
+        ]
+    }
+
     #[tokio::test]
     async fn a_key_gets_its_title_cleared_once_then_only_changed_images() {
         let action = echo();
@@ -81,13 +89,7 @@ mod tests {
         action.tracker.track("k", located());
 
         action.render_on("k", &key).await;
-        assert_eq!(
-            key.take(),
-            [
-                ("title", String::new()),
-                ("image", card::key_image(&echo_card(0)))
-            ]
-        );
+        assert_eq!(key.take(), first_key_frame());
 
         action.render_on("k", &key).await;
         assert!(key.take().is_empty(), "an unchanged card is not re-sent");
@@ -159,10 +161,7 @@ mod tests {
         action.render_on("k", &key).await;
         assert_eq!(
             key.take(),
-            [
-                ("title", String::new()),
-                ("image", card::key_image(&echo_card(0)))
-            ],
+            first_key_frame(),
             "the same card again, in full"
         );
     }
