@@ -1,8 +1,9 @@
 //! The OpenDeck side of every action, written once: `CardAction<B>` is the
 //! `openaction::Action` for any `Behavior` - the per-action part, which is
 //! just a UUID, a view type, how input changes the view, and how to build
-//! the card. Also here: drawing a `Card` on whichever surface an instance
-//! lives on, and the property inspector's requests.
+//! the card. The action types are listed once, in `actions!`. Drawing a
+//! `Card` on whichever surface an instance lives on is in `surface`; the
+//! property inspector's requests and the global settings are in `inspector`.
 //!
 //! openaction runs event handlers one at a time on its websocket loop, so
 //! no handler here awaits the network: renders and searches are spawned,
