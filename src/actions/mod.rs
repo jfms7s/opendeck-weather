@@ -19,7 +19,6 @@ pub use inspector::GlobalSettingsHandler;
 pub use surface::Surface;
 
 use crate::card::Card;
-use crate::glyphs::Glyph;
 use crate::ipma;
 use crate::model::{Location, Settings};
 use crate::open_meteo::FetchError;
@@ -46,7 +45,7 @@ pub trait Behavior: Send + Sync + 'static {
     /// Its icon: the file stem in `assets/icons/` and the glyph it is drawn
     /// from (`glyphs::icon_sources`).
     #[cfg_attr(not(test), allow(dead_code))] // read by the icon tests only
-    const ICON: (&'static str, Glyph);
+    const ICON: (&'static str, crate::glyphs::Glyph);
     /// Its scrolled/toggled UI state (see `view_state`).
     type View: Copy + Default + PartialEq + Send + Sync + 'static;
 
@@ -104,7 +103,7 @@ macro_rules! actions {
         pub(crate) const ALL_UUIDS: &[&str] = &[$(<$t as Behavior>::UUID),+];
 
         #[cfg(test)]
-        pub(crate) const ACTION_ICONS: &[(&str, Glyph)] = &[$(<$t as Behavior>::ICON),+];
+        pub(crate) const ACTION_ICONS: &[(&str, crate::glyphs::Glyph)] = &[$(<$t as Behavior>::ICON),+];
     };
 }
 

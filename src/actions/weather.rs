@@ -14,14 +14,12 @@
 
 use super::Behavior;
 use crate::card::Card;
-use crate::glyphs::Glyph;
 use crate::ipma;
 use crate::model::{Location, Settings};
 use crate::open_meteo::FetchError;
 use crate::services::Services;
 use crate::view_state::WeatherView;
 use crate::views;
-use crate::wmo::Condition;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
@@ -30,10 +28,10 @@ pub struct Weather;
 #[async_trait]
 impl Behavior for Weather {
     const UUID: &'static str = "com.jfms7s.weather.current";
-    const ICON: (&'static str, Glyph) = (
+    const ICON: (&'static str, crate::glyphs::Glyph) = (
         "weather",
-        Glyph::Weather {
-            condition: Condition::PartlyCloudy,
+        crate::glyphs::Glyph::Weather {
+            condition: crate::wmo::Condition::PartlyCloudy,
             is_day: true,
         },
     );

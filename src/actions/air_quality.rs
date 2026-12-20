@@ -9,11 +9,9 @@
 
 use super::Behavior;
 use crate::card::Card;
-use crate::glyphs::Glyph;
 use crate::ipma;
 use crate::model::{Location, Settings};
 use crate::open_meteo::FetchError;
-use crate::palette;
 use crate::services::Services;
 use crate::view_state::AirQualityPage;
 use crate::views;
@@ -25,7 +23,10 @@ pub struct AirQuality;
 #[async_trait]
 impl Behavior for AirQuality {
     const UUID: &'static str = "com.jfms7s.weather.airquality";
-    const ICON: (&'static str, Glyph) = ("airquality", Glyph::Ring(palette::AQI_GOOD));
+    const ICON: (&'static str, crate::glyphs::Glyph) = (
+        "airquality",
+        crate::glyphs::Glyph::Ring(crate::palette::AQI_GOOD),
+    );
     type View = AirQualityPage;
 
     fn key_press(page: AirQualityPage) -> AirQualityPage {
